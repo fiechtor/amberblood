@@ -1,0 +1,353 @@
+/// A block that lists pi sessions, with their subagents and working folders.
+namespace pisessions
+
+const ACTIVE_S: i64 = 120
+const LINES: u64 = 600
+const ALL: str = "all"
+
+/// What survives between events.
+@derive(std.Json)
+pub struct Screen {
+    pub selected: str = ""
+    pub query: str = ""
+    pub dir: str = ""
+    pub subagents: bool = true
+    pub message: str = ""
+}
+
+pub struct App {
+    pub ui: Screen
+    pub root: str
+    pub data: str
+    pub home: str
+    pub sessions: Vec<Summary>
+}
+
+pub fn new_app(root: str, data: str, home: str) -> App {
+    App { ui: Screen {}, root: root.clone(), data: data.clone(), home: home.clone(), sessions: [] }
+}
+
+fn rescan(mut app: App, fresh: bool) needs { std.sys.Fs } {
+    let path = std.path.join(app.data, "cache.json")
+    let old: Vec<Summary> = []
+    if !fresh {
+        let text = read_file(path)
+        if !text.is_empty() {
+            try {
+                let cache = std.json.decode<Cache>(text)?
+                old = cache.sessions.clone()
+            } catch {
+                std.json.Bad { .. } => {}
+            }
+        }
+    }
+    let (found, changed) = scan(app.root, old)
+    app.sessions = found.clone()
+    if changed {
+        try {
+            std.sys.Fs.make_dir_all(app.data)?
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(Cache { sessions: move found })))?
+        } catch {
+            std.sys.IoError { .. } => app.ui.message = "Could not write $path"
+        }
+    }
+}
+
+pub fn load(mut app: App, move saved: str, move options: str) needs { std.sys.Fs } {
+    try {
+        app.ui = std.json.decode<Screen>(saved)?
+    } catch {
+        std.json.Bad { .. } => {}
+    }
+    rescan(mut app, false)
+}
+
+pub fn save(app: App) -> str { std.json.encode(app.ui) }
+
+// ---- what is listed ----
+
+fn short_dir(app: App, dir: str) -> str {
+    if !app.home.is_empty() && dir.starts_with(app.home) { return "~${dir[app.home.len()..dir.len()]}" }
+    dir.clone()
+}
+
+fn known(app: App, id: str) -> Option<u64> {
+    for i in 0..app.sessions.len() {
+        if app.sessions[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn matches(app: App, s: Summary) -> bool {
+    if !app.ui.dir.is_empty() && short_dir(app, s.dir) != app.ui.dir { return false }
+    if app.ui.query.is_empty() { return true }
+    let q = app.ui.query.lower()
+    label(s).lower().contains(q) || s.first.lower().contains(q) || s.dir.lower().contains(q) || s.model.lower().contains(q)
+}
+
+struct Item {
+    at: u64
+    depth: u64
+    /// The newest change in the session or below it, for ordering.
+    newest: str
+}
+
+/// The sessions on screen: newest first, each followed by its subagents.
+pub fn listed(app: App) -> Vec<Item> {
+    let top: Vec<Item> = []
+    let paths: Map<str, u64> = Map.new()
+    for i in 0..app.sessions.len() {
+        paths.insert(app.sessions[i].path.clone(), i)
+    }
+    let children: Map<str, Vec<u64>> = Map.new()
+    for i in 0..app.sessions.len() {
+        let parent = app.sessions[i].parent.clone()
+        if parent.is_empty() || !paths.contains(parent) { continue }
+        let kids = children.get(parent) ?? []
+        let more = kids.clone()
+        more.push(i)
+        children.insert(parent, more)
+    }
+    for i in 0..app.sessions.len() {
+        if !app.sessions[i].parent.is_empty() && paths.contains(app.sessions[i].parent) { continue }
+        let newest = app.sessions[i].modified.clone()
+        let wanted = matches(app, app.sessions[i])
+        let kids = children.get(app.sessions[i].path) ?? []
+        for k in kids {
+            if app.sessions[k].modified > newest { newest = app.sessions[k].modified.clone() }
+            if matches(app, app.sessions[k]) { wanted = true }
+        }
+        if wanted { top.push(Item { at: i, depth: 0, newest }) }
+    }
+    top.sort_by { a, b => b.newest.cmp(a.newest) }
+    let out: Vec<Item> = []
+    for item in top {
+        out.push(Item { at: item.at, depth: 0, newest: item.newest.clone() })
+        if !app.ui.subagents { continue }
+        let kids = children.get(app.sessions[item.at].path) ?? []
+        for k in kids {
+            if app.ui.query.is_empty() || matches(app, app.sessions[k]) {
+                out.push(Item { at: k, depth: 1, newest: app.sessions[k].modified.clone() })
+            }
+        }
+    }
+    out
+}
+
+fn age_s(at: str) -> i64 needs { std.sys.Clock } {
+    try {
+        std.time.between(std.time.parse_rfc3339(at)?, std.sys.Clock.wall()).ns / 1000000000
+    } catch {
+        std.Malformed { .. } => 0
+    }
+}
+
+fn ago(at: str) -> str needs { std.sys.Clock } {
+    let s = age_s(at)
+    if s < 60 { "now" } else if s < 3600 { "${s / 60}m" } else if s < 86400 { "${s / 3600}h" } else { "${s / 86400}d" }
+}
+
+fn money(micro: u64) -> str {
+    let cents = (micro + 5000) / 10000
+    let rest = cents % 100
+    "$$${cents / 100}.${rest / 10}${rest % 10}"
+}
+
+fn dirs(app: App) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Map<str, u64> = Map.new()
+    for s in app.sessions {
+        let d = short_dir(app, s.dir)
+        if !d.is_empty() && !seen.contains(d) {
+            seen.insert(d.clone(), 1)
+            out.push(move d)
+        }
+    }
+    out.sort()
+    out
+}
+
+pub fn view(app: App) -> rexkit.View needs { std.sys.Fs, std.sys.Clock } {
+    let v = rexkit.View { title: "pi sessions", message: app.ui.message.clone() }
+    let subs: u64 = 0
+    let active: u64 = 0
+    for s in app.sessions {
+        if !s.parent.is_empty() { subs += 1 }
+        if age_s(s.modified) < ACTIVE_S { active += 1 }
+    }
+    v.summary.push(rexkit.Text { text: "${app.sessions.len() - subs} sessions" })
+    v.summary.push(rexkit.Text { text: "$subs subagents", tone: "muted" })
+    if active > 0 { v.summary.push(rexkit.Text { text: "$active active", tone: "good" }) }
+    if !app.ui.dir.is_empty() { v.summary.push(rexkit.Text { text: "in ${app.ui.dir}", tone: "accent" }) }
+    v.search = rexkit.Search { action: "search", param: "text", text: app.ui.query.clone() }
+
+    let items = listed(app)
+    let selected = app.ui.selected.clone()
+    if !(items.any { i => app.sessions[i.at].id == selected }) {
+        selected = if items.len() > 0 { app.sessions[items[0].at].id.clone() } else { "" }
+    }
+    let rows: Vec<rexkit.Row> = []
+    for item in items {
+        let id = app.sessions[item.at].id.clone()
+        let live = age_s(app.sessions[item.at].modified) < ACTIVE_S
+        rows.push(rexkit.Row {
+            id: move id,
+            label: label(app.sessions[item.at]),
+            detail: ago(app.sessions[item.at].modified),
+            tone: if item.depth > 0 { "muted" } else { "" },
+            marker: if live { "●" } else if item.depth > 0 { "└" } else { "" },
+            marker_tone: if live { "good" } else { "muted" },
+            depth: item.depth,
+        })
+    }
+    v.list = rexkit.List { id: "sessions", rows, selected: selected.clone(), select: "select", activate: "resume", param: "session", empty: "No sessions match." }
+
+    let choices: Vec<str> = [ALL.clone()]
+    for d in dirs(app) { choices.push(d.clone()) }
+    v.choices.push(rexkit.Choices { action: "filter_dir", param: "dir", values: choices })
+
+    if known(app, selected) is .Some(at) {
+        v.context.push(rexkit.Value { param: "session", value: selected.clone() })
+        v.heading = label(app.sessions[at])
+        v.facts.push(rexkit.Text { text: app.sessions[at].model.clone(), tone: "accent" })
+        v.facts.push(rexkit.Text { text: "${app.sessions[at].messages} messages" })
+        v.facts.push(rexkit.Text { text: money(app.sessions[at].cost_micro), tone: "muted" })
+        v.fields.push(rexkit.Field { label: "Folder", value: short_dir(app, app.sessions[at].dir) })
+        v.fields.push(rexkit.Field { label: "Started", value: app.sessions[at].started.clone() })
+        v.fields.push(rexkit.Field { label: "Id", value: selected.clone(), tone: "muted" })
+        v.document = rexkit.Document {
+            key: selected.clone(),
+            kind: "markdown",
+            title: "Conversation",
+            lines: transcript(read_file(app.sessions[at].path), LINES),
+        }
+    }
+    v
+}
+
+// ---- acting ----
+
+fn open_pane(options: str, mut cmds: rexkit.Cmds) {
+    cmds.call("session.new_split", "{\"session_id\":\"${rexkit.HERE}\",\"anchor_id\":\"${rexkit.HERE}\",\"direction\":\"vertical\",\"side\":\"after\",\"focus\":true,\"layout\":{\"block\":{\"flavor\":\"com.superlogical.terminal.shell\",\"options\":$options}}}")
+}
+
+pub fn act(mut app: App, move name: str, move args: rexkit.Args, mut cmds: rexkit.Cmds) needs { std.sys.Fs } {
+    app.ui.message = ""
+    let id = args.str("session")
+    match name {
+        "search" => app.ui.query = args.str("text")
+        "filter_dir" => {
+            let dir = args.str("dir")
+            app.ui.dir = if dir == ALL { "" } else { dir.clone() }
+        }
+        "subagents" => app.ui.subagents = args.flag("shown")
+        "rescan" => {
+            rescan(mut app, true)
+            app.ui.message = "Read ${app.sessions.len()} session files again"
+        }
+        "select" | "resume" | "shell" => {
+            if known(app, id) is .Some(at) {
+                app.ui.selected = id.clone()
+                if name == "select" { return }
+                let dir = rexkit.quote_json(app.sessions[at].dir)
+                if name == "shell" {
+                    open_pane("{\"cwd\":$dir}", mut cmds)
+                } else {
+                    // Only ever pi, on a session file this block found itself.
+                    let command = "[\"pi\",\"--session\",${rexkit.quote_json(app.sessions[at].path)}]"
+                    open_pane("{\"cwd\":$dir,\"command\":$command}", mut cmds)
+                }
+            } else {
+                cmds.fail("no session with id $id; see read sessions")
+            }
+        }
+        _ => cmds.fail("unknown action: $name")
+    }
+}
+
+// ---- reading ----
+
+fn field(name: str, value: str) -> str {
+    ",\"$name\":${rexkit.quote_json(value)}"
+}
+
+fn record(app: App, at: u64) -> str {
+    let parent = ""
+    for s in app.sessions {
+        if s.path == app.sessions[at].parent { parent = s.id.clone() }
+    }
+    "{\"id\":${rexkit.quote_json(app.sessions[at].id)}${field("title", label(app.sessions[at]))}${field("workdir", app.sessions[at].dir)}${field("model", app.sessions[at].model)}${field("started", app.sessions[at].started)}${field("last_active", app.sessions[at].modified)}${field("parent", parent)}${field("file", app.sessions[at].path)},\"messages\":${app.sessions[at].messages},\"cost_usd\":${app.sessions[at].cost_micro.to_f64() / 1000000.0}}"
+}
+
+pub fn read(app: App, source: str, args: rexkit.Args, mut cmds: rexkit.Cmds) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    match source {
+        // What the list shows now, in its order.
+        "shown" => {
+            for item in listed(app) { out.push(record(app, item.at)) }
+        }
+        "sessions" => {
+            let dir = args.str("workdir")
+            for i in 0..app.sessions.len() {
+                if dir.is_empty() || app.sessions[i].dir == dir || short_dir(app, app.sessions[i].dir) == dir { out.push(record(app, i)) }
+            }
+        }
+        "messages" => {
+            if known(app, args.str("session")) is .Some(at) {
+                for line in transcript(read_file(app.sessions[at].path), 100000) {
+                    out.push("{\"id\":\"${out.len()}\"${field("text", line)}}")
+                }
+            } else {
+                cmds.fail("no session with id ${args.str("session")}; see read sessions")
+            }
+        }
+        _ => cmds.fail("unknown source: $source")
+    }
+    out
+}
+
+// ---- the spec ----
+
+fn session_param() -> rexkit.Param {
+    rexkit.Param { name: "session" }
+}
+
+pub fn spec() -> rexkit.Spec {
+    rexkit.Spec {
+        flavor: "dev.rexkit.pisessions.pane",
+        plugin: "pisessions",
+        title: "pi sessions",
+        description: "Browse pi sessions, their subagents and working folders",
+        keywords: "pi agent sessions subagents",
+        timeout_s: 30,
+        actions: [
+            rexkit.Action { name: "select", title: "Show", description: "Show one session. `session` is its id in read sessions.", params: [session_param()] },
+            rexkit.Action { name: "search", title: "Search", description: "List sessions whose title, first message, folder or model contains `text`; empty text lists all.", params: [rexkit.Param { name: "text" }] },
+            rexkit.Action { name: "filter_dir", title: "Folder", description: "List the sessions of one working folder; `all` lists every folder.", key: "d", params: [rexkit.Param { name: "dir", ask: true }] },
+            rexkit.Action { name: "subagents", title: "Subagents", description: "Show or hide subagent sessions under their parents.", key: "s", params: [rexkit.Param { name: "shown", kind: "boolean", ask: true }] },
+            rexkit.Action { name: "resume", title: "Resume", description: "Open the session in pi, in its folder, beside the block.", key: "o", params: [session_param()] },
+            rexkit.Action { name: "shell", title: "Shell", description: "Open a shell in the session's folder, beside the block.", key: "t", params: [session_param()] },
+            rexkit.Action { name: "rescan", title: "Rescan", description: "Read every session file again.", key: "r" },
+        ],
+        sources: [
+            rexkit.Source { name: "shown", description: "the sessions the list shows now, after its search and folder filter" },
+            rexkit.Source { name: "sessions", description: "every session and subagent; `parent` is the id of a subagent's parent", params: [rexkit.Param { name: "workdir", optional: true }] },
+            rexkit.Source { name: "messages", description: "one session's conversation as lines", params: [session_param()] },
+        ],
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? "."
+    let root = std.sys.Env.var_non_empty("PI_SESSIONS") ?? std.path.join(home, ".pi/agent/sessions")
+    let data = std.sys.Env.var_non_empty("PI_SESSIONS_DATA") ?? std.path.join(home, ".local/share/pi-sessions")
+    rexkit.serve(
+        spec(),
+        new_app(root, data, home),
+        { mut app, move saved, move options => load(mut app, move saved, move options) },
+        { app => view(app) },
+        { mut app, move name, move args, mut cmds => act(mut app, move name, move args, mut cmds) },
+        { app, source, args, mut cmds => read(app, source, args, mut cmds) },
+        save,
+    )
+}

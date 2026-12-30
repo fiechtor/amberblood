@@ -1,0 +1,61 @@
+namespace pisessions
+
+fn said(role: str, text: str) -> str {
+    "{\"type\":\"message\",\"id\":\"m\",\"message\":{\"role\":\"$role\",\"content\":[{\"type\":\"text\",\"text\":${rexkit.quote_json(text)}}]}}\n"
+}
+
+fn header(id: str, cwd: str) -> str {
+    "{\"type\":\"session\",\"version\":3,\"id\":\"$id\",\"timestamp\":\"2026-01-02T03:04:05.000Z\",\"cwd\":\"$cwd\"}\n"
+}
+
+/// One run of the program: the reply to `request`, the screen, and what Rex is asked to do.
+fn turn(root: str, request: str) -> (str, str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let input = "{\"op\":\"init\",\"state\":{}}\n$request\n{\"op\":\"view\"}\n{\"op\":\"shutdown\"}\n"
+    let out = rexkit.handle(
+        spec(), input, new_app(std.path.join(root, "sessions"), std.path.join(root, "data"), "/home/u"),
+        { mut app, move saved, move options => load(mut app, move saved, move options) },
+        { app => view(app) },
+        { mut app, move name, move args, mut cmds => act(mut app, move name, move args, mut cmds) },
+        { app, source, args, mut cmds => read(app, source, args, mut cmds) },
+        save,
+    )
+    let lines = out.lines().map { l => l.clone() }
+    (lines[1].clone(), lines[lines.len() - 2].clone(), lines[lines.len() - 1].clone())
+}
+
+fn call(name: str, args: str) -> str {
+    "{\"op\":\"action\",\"name\":\"$name\",\"args\":$args,\"via\":\"method\"}"
+}
+
+test "sessions are listed with their subagents, folders and conversation" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("pisessions")?
+        let root = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let folder = std.path.join(root, "sessions/--home-u-app--")
+        let kid = std.path.join(folder, "one/run1/run-0")
+        std.sys.Fs.make_dir_all(kid)?
+        std.sys.write_text(std.path.join(folder, "one.jsonl"), "${header("aaa", "/home/u/app")}${said("user", "fix the login")}${said("assistant", "done")}")?
+        std.sys.write_text(std.path.join(kid, "session.jsonl"), "${header("bbb", "/home/u/app")}{\"type\":\"session_info\",\"name\":\"scout: find it\"}\n${said("user", "look")}")?
+
+        let (all, screen, _) = turn(root, "{\"op\":\"read\",\"args\":{\"source\":\"sessions\"}}")
+        assert all.contains("\"title\":\"fix the login\"") && all.contains("\"parent\":\"aaa\"")
+        assert screen.contains("1 sessions") && screen.contains("1 subagents")
+        assert screen.contains("~/app") && screen.contains("\"depth\":1")
+        assert screen.contains("# you") && screen.contains("done")
+
+        let (hidden, after, _) = turn(root, call("subagents", "{\"shown\":false}"))
+        assert hidden.contains("\"ok\":true") && !after.contains("scout: find it")
+
+        let (_, found, _) = turn(root, call("search", "{\"text\":\"find it\"}"))
+        // A match in a subagent keeps its parent in the list.
+        assert found.contains("fix the login") && found.contains("scout: find it")
+
+        // Resuming runs pi on that file and nothing else.
+        let (_, _, resumed) = turn(root, call("resume", "{\"session\":\"aaa\"}"))
+        assert resumed.contains("session.new_split") && resumed.contains("--session") && resumed.contains("one.jsonl")
+
+        let (refused, _, _) = turn(root, call("resume", "{\"session\":\"nope\"}"))
+        assert refused.contains("no session with id nope")
+    }
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "pisessions"
+    version: "0.1.0"
+    entry: "pisessions.main"
+    deps: [Dep { name: "rexkit", source: .Path { path: "../../rexkit" } }]
+}

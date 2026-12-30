@@ -12,6 +12,7 @@ blood lint examples/counter
 
 (cd examples/counter && blood build -o bin/counter)
 (cd examples/bloodpool && blood build -o bin/bloodpool)
+(cd examples/pi-sessions && blood build -o bin/pisessions)
 counter=$PWD/examples/counter/bin/counter
 
 # One key press through the built program, as the plugin's Lua sends it.

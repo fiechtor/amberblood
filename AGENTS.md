@@ -27,6 +27,7 @@ Blood is pre-alpha and changes often, so check its own docs rather than memory: 
 | `rexkit/*_tests.blood` | Tests |
 | `examples/counter/` | The smallest block, as its own package (listed in `workspace.blood`) |
 | `examples/bloodpool/` | A larger block: a projects browser over files and Git |
+| `examples/pi-sessions/` | pi sessions and their subagents. Test with made-up sessions: real ones never go in the repo |
 | `docs/declarative-ui.md` | How block authors follow the rule below. Keep it true when the API changes. |
 
 The library is the package in `rexkit/`, not the repository root, so that others can depend on it over Git with `--path rexkit`: Blood refuses to export or load a package with a symlink in it, and `CLAUDE.md` at the root is a symlink to this file. Keep symlinks out of `rexkit/` and `examples/`.

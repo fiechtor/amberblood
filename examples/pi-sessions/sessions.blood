@@ -1,0 +1,257 @@
+/// Reads pi's session files. A session is a JSON-lines file under
+/// `<root>/<workdir folder>/`. A pi-subagents child is a `session.jsonl` further down, in a folder
+/// named after its parent's file.
+namespace pisessions
+
+/// What one session file says, kept so unchanged files are not read again.
+@derive(std.Json)
+pub struct Summary {
+    pub path: str
+    pub len: u64
+    pub modified: str
+    pub id: str = ""
+    /// The parent's path, for a subagent.
+    pub parent: str = ""
+    pub dir: str = ""
+    pub started: str = ""
+    pub name: str = ""
+    pub first: str = ""
+    pub model: str = ""
+    pub messages: u64 = 0
+    pub cost_micro: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Cache {
+    pub sessions: Vec<Summary> = []
+}
+
+const MAX_BYTES: u64 = 67108864
+
+pub fn read_file(path: str) -> str needs { std.sys.Fs } {
+    try {
+        std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded(path, MAX_BYTES)?)
+    } catch {
+        std.sys.IoError { .. } => ""
+    }
+}
+
+fn entries(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.list(path)?
+    } catch {
+        std.sys.IoError { .. } => []
+    }
+}
+
+fn parse(line: str) -> std.json.Value {
+    try {
+        std.json.Value.parse(line)?
+    } catch {
+        std.json.Bad { .. } => std.json.Value.Null
+    }
+}
+
+pub fn text_of(v: std.json.Value, key: str) -> str {
+    let found = v.get_view(key)
+    if found is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+/// The text of a message's content, which is a string or a list of parts.
+pub fn content_text(message: std.json.Value) -> str {
+    let found = message.get_view("content")
+    let out = ""
+    if found is .Some(content) {
+        if content.as_str() is .Some(s) { return s.clone() }
+        if content is .List { items } {
+            for i in 0..items.len() {
+                if text_of(items[i], "type") == "text" {
+                    if !out.is_empty() { out.push("\n") }
+                    out.push(text_of(items[i], "text"))
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The cost pi noted for a reply, in millionths of a dollar. Read without parsing the line.
+fn cost_of(line: str) -> u64 {
+    let at = line.rfind("\"total\":") ?? line.len()
+    if at + 8 >= line.len() { return 0 }
+    let end = at + 8
+    for _ in 0..40 {
+        if end >= line.len() { break }
+        let c = line.byte(end)
+        if c == ',' || c == '}' { break }
+        end += 1
+    }
+    try {
+        (std.num.parse_f64(line[at + 8..end])? * 1000000.0).to_u64()
+    } catch {
+        std.Malformed { .. } => 0
+    }
+}
+
+pub fn one_line(s: str) -> str {
+    let out = s.replace("\n", " ").replace("\t", " ").replace("\r", " ")
+    out.trim().clone()
+}
+
+fn cut(s: str, max: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in s.chars() {
+        if n >= max { break }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+pub fn summarize(text: str, mut s: Summary) {
+    for line in text.lines() {
+        if line.starts_with("{\"type\":\"message\"") {
+            s.messages += 1
+            if line.contains("\"role\":\"assistant\"") {
+                s.cost_micro += cost_of(line)
+            } else if s.first.is_empty() && line.contains("\"role\":\"user\"") && line.len() < 200000 {
+                let v = parse(line)
+                if v.get_view("message") is .Some(m) { s.first = cut(one_line(content_text(m.clone())), 120) }
+            }
+        } else if line.starts_with("{\"type\":\"session\"") {
+            let v = parse(line)
+            s.id = text_of(v, "id")
+            s.dir = text_of(v, "cwd")
+            s.started = text_of(v, "timestamp")
+        } else if line.starts_with("{\"type\":\"session_info\"") {
+            s.name = cut(one_line(text_of(parse(line), "name")), 120)
+        } else if line.starts_with("{\"type\":\"model_change\"") {
+            s.model = text_of(parse(line), "modelId")
+        }
+    }
+}
+
+/// Every session file below `root`, as `(path, parent path)`.
+fn files(root: str, mut out: Vec<(str, str)>) needs { std.sys.Fs } {
+    for folder in entries(root) {
+        let base = std.path.join(root, folder.name)
+        for e in entries(base) {
+            if e.name.ends_with(".jsonl") {
+                out.push((std.path.join(base, e.name), ""))
+                continue
+            }
+            if e.name == "subagent-artifacts" { continue }
+            let parent = std.path.join(base, "${e.name}.jsonl")
+            let group = std.path.join(base, e.name)
+            for run in entries(group) {
+                for child in entries(std.path.join(group, run.name)) {
+                    let path = std.path.join(std.path.join(std.path.join(group, run.name), child.name), "session.jsonl")
+                    out.push((path, parent.clone()))
+                }
+            }
+        }
+    }
+}
+
+/// Reads the sessions, taking unchanged files from `old`. The flag says whether anything differs.
+pub fn scan(root: str, old: Vec<Summary>) -> (Vec<Summary>, bool) needs { std.sys.Fs } {
+    let found: Vec<(str, str)> = []
+    files(root, mut found)
+    let known: Map<str, u64> = Map.new()
+    for i in 0..old.len() {
+        known.insert(old[i].path.clone(), i)
+    }
+    let out: Vec<Summary> = []
+    let changed = false
+    for (path, parent) in found {
+        let len: u64 = 0
+        let modified = ""
+        let there = try {
+            let st = std.sys.Fs.stat(path)?
+            len = st.len
+            modified = std.time.format_rfc3339(st.modified)
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !there { continue }
+        let i = known.get(path) ?? old.len()
+        if i < old.len() {
+            if old[i].len == len && old[i].modified == modified {
+                out.push(old[i].clone())
+                continue
+            }
+        }
+        let s = Summary { path: path.clone(), len, modified, parent: parent.clone() }
+        summarize(read_file(path), mut s)
+        out.push(move s)
+        changed = true
+    }
+    if out.len() != old.len() { changed = true }
+    (out, changed)
+}
+
+/// What a session is called: its name, or else how it began.
+pub fn label(s: Summary) -> str {
+    if !s.name.is_empty() {
+        // pi-subagents names an unnamed child `subagent-<agent>-<run id>-<n>`.
+        if s.name.starts_with("subagent-") {
+            let parts = s.name.split("-").map { p => p.clone() }
+            if parts.len() > 2 { return "${parts[1]} ${parts[parts.len() - 1]}" }
+        }
+        return s.name.clone()
+    }
+    if !s.first.is_empty() { return s.first.clone() }
+    "(no messages)"
+}
+
+/// The conversation as lines, keeping the last `keep`.
+pub fn transcript(text: str, keep: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        if !line.starts_with("{\"type\":\"message\"") || line.len() > 400000 { continue }
+        let v = parse(line)
+        if v.get_view("message") is .Some(found) {
+            let m = found.clone()
+            let role = text_of(m, "role")
+            if role == "user" {
+                out.push("# you")
+                for l in content_text(m).lines() { out.push(cut(l, 400)) }
+                out.push("")
+            } else if role == "assistant" {
+                let said = content_text(m)
+                if !said.trim().is_empty() {
+                    out.push("# pi")
+                    for l in said.lines() { out.push(cut(l, 400)) }
+                }
+                if m.get_view("content") is .Some(content) {
+                    if content is .List { items } {
+                        for i in 0..items.len() {
+                            let part = items[i].clone()
+                            if text_of(part, "type") != "toolCall" { continue }
+                            let about = ""
+                            if part.get_view("arguments") is .Some(args) {
+                                for key in ["command", "path", "file_path", "task", "query", "agent"] {
+                                    let value = text_of(args.clone(), key)
+                                    if !value.is_empty() {
+                                        about = value
+                                        break
+                                    }
+                                }
+                            }
+                            out.push("  → ${text_of(part, "name")} ${cut(one_line(about), 160)}")
+                        }
+                    }
+                }
+                out.push("")
+            }
+        }
+    }
+    if out.len() <= keep { return out }
+    let tail: Vec<str> = []
+    for i in (out.len() - keep)..out.len() {
+        tail.push(out[i].clone())
+    }
+    tail
+}
