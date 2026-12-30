@@ -20,7 +20,7 @@ Blood is pre-alpha and changes often, so check its own docs rather than memory: 
 | `src/lib.blood` | Public types: `Spec`, `Method`, `Event`, `Key`, `Mouse`, `Cmds` |
 | `src/frame.blood` | `Frame`, `Style`, `DrawOp`, and text helpers that measure in terminal cells |
 | `src/serve.blood` | The JSON-lines protocol (`handle`) and the command line (`serve`) |
-| `src/lua.blood` | The generated `init.lua` and `block.lua`, and the installer |
+| `src/lua.blood` | The generated `init.lua` and `block.lua`, `install` and `uninstall` |
 | `src/widgets.blood` | `ListView`, `TextInput`, and drawing helpers on `Frame` |
 | `src/*_tests.blood` | Tests |
 | `examples/counter/` | A runnable block, as its own package (listed in `workspace.blood`) |
@@ -43,6 +43,7 @@ Rex stops any program that outlives the Lua callback that started it. So a block
 - Text on screen goes through `fit`, `pad` or `wrap`, which strip control characters. File contents must not be able to send escape sequences.
 - `install` edits the user's Rex `init.lua`. It may only append, and must leave a file it cannot read as it is.
 - A change to the protocol needs both sides: `src/serve.blood` and the Lua in `src/lua.blood`.
+- `uninstall` removes only the exact line `install` appends and files that start with the generated header. If anything else still loads the plugin, it changes nothing.
 - Rex limits: a method call waits at most 10 seconds, and plugins get only the system `PATH`.
 
 ## Testing against Rex

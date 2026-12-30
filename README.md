@@ -14,6 +14,7 @@ blood build -o bin/counter
 ./bin/counter install       # writes the plugin and loads it from Rex's init.lua
 rex config reload
 rex block new dev.rexkit.counter.pane
+./bin/counter uninstall     # removes what install added; then reload again
 ```
 
 For your own block, depend on the library with `Dep { name: "rexkit", source: .Path { path: "..." } }` in a Blood workspace that lists both.

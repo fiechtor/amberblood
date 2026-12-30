@@ -1,0 +1,41 @@
+namespace rexkit
+
+test "uninstall takes back the line install added and nothing else" {
+    let before = "rex.bind(\"a\", \"b\")\n"
+    let after = with_plugin(before, "x") ?? ""
+    assert without_plugin(after, "x") == .Some(before.clone())
+    assert without_plugin(before, "x") == .Some(before.clone())
+    assert without_plugin("require(\"x\").setup()\n", "x") == .Some("")
+    assert without_plugin("-- require(\"x\")\nrequire(\"xy\").setup()\n", "x") == .Some("-- require(\"x\")\nrequire(\"xy\").setup()\n")
+    assert without_plugin("require(\"x\").setup{ binary = \"/b\" }\n", "x") == .None
+    assert without_plugin("local x = require('x')\n", "x") == .None
+}
+
+test "uninstall removes generated files and refuses to touch others" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("rexkit")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let spec = Spec { flavor: "dev.t.x.pane", plugin: "x", title: "X", description: "d" }
+        let init = std.path.join(dir, "init.lua")
+        let block = std.path.join(dir, "x/block.lua")
+        std.sys.write_text(init, "rex.bind(\"a\", \"b\")\n")?
+        assert uninstall(spec, dir)? is .NotInstalled
+
+        let at = install(spec, dir)?
+        std.sys.write_text(block, "-- my own\n")?
+        assert uninstall(spec, dir)? is .Refused(_)
+        assert std.sys.Fs.read_text(init)?.contains("require(\"x\")")
+
+        let _ = install(spec, dir)?
+        assert uninstall(spec, dir)? is .Removed
+        assert std.sys.Fs.read_text(init)? == "rex.bind(\"a\", \"b\")\n"
+        assert !std.sys.Fs.exists(at)?
+
+        // A file of the user's in the plugin's folder keeps the folder.
+        let _ = install(spec, dir)?
+        std.sys.write_text(std.path.join(at, "notes.txt"), "keep")?
+        assert uninstall(spec, dir)? is .Removed
+        assert std.sys.Fs.exists(std.path.join(at, "notes.txt"))? && !std.sys.Fs.exists(block)?
+    }
+}
