@@ -1,0 +1,162 @@
+namespace bloodpool.block
+
+/// One run of the program, as the plugin's Lua makes it.
+struct Turn {
+    state: str
+    reply: str
+    screen: str
+    last: str
+}
+
+fn turn(root: str, state: str, request: str) -> Turn needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let wrapped = if state.is_empty() { "{}" } else { state.clone() }
+    let input = "{\"op\":\"init\",\"state\":$wrapped}\n$request\n{\"op\":\"view\"}\n{\"op\":\"shutdown\"}\n"
+    let out = rexkit.handle(
+        spec(), input, new_app(root, std.path.join(root, "bloodpool/data")),
+        { mut app, move saved, move options => load(mut app, move saved, move options) },
+        { app => view(app) },
+        { mut app, move name, move args, mut cmds => act(mut app, move name, move args, mut cmds) },
+        { app, source, args, mut cmds => read(app, source, args, mut cmds) },
+        save,
+    )
+    let lines = out.lines().map { l => l.clone() }
+    let last = lines[lines.len() - 1].clone()
+    let at = last.find("\"state\":") ?? 0
+    let tail: view str = last[at + 8..last.len()]
+    let body = tail.to_owned()
+    let end = body.find(",\"calls\":") ?? (body.len() - 1)
+    let head: view str = body[0..end]
+    let next = head.to_owned()
+    Turn { state: next, reply: lines[1].clone(), screen: lines[lines.len() - 2].clone(), last }
+}
+
+/// An action as a method call sends it.
+fn call(name: str, args: str) -> str {
+    "{\"op\":\"action\",\"name\":\"$name\",\"args\":$args,\"via\":\"method\"}"
+}
+
+fn ask(args: str) -> str {
+    "{\"op\":\"read\",\"args\":$args}"
+}
+
+fn must_git(dir: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("git")
+    cmd.cwd = dir.clone()
+    for a in ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"] {
+        cmd.args.push(a.clone())
+    }
+    for i in 0..args.len() {
+        cmd.args.push(args[i].clone())
+    }
+    let _ = std.sys.Process.run(cmd)?
+}
+
+/// Two projects: `demo`, a repository with one uncommitted change, and `other`.
+fn make(root: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let proj = std.path.join(root, "demo")
+    std.sys.Fs.make_dir_all(std.path.join(proj, "src"))?
+    std.sys.Fs.make_dir_all(std.path.join(root, "other"))?
+    std.sys.Fs.make_dir_all(std.path.join(root, "bloodpool/data"))?
+    std.sys.write_text(std.path.join(proj, "README.md"), "# Demo Thing\n\n<p align=\"center\">\nhello there\n")?
+    std.sys.write_text(std.path.join(proj, "src/a.txt"), "one\ntwo\n")?
+    std.sys.write_text(std.path.join(root, "secret.txt"), "not yours\n")?
+    must_git(proj, ["init", "-q"])?
+    must_git(proj, ["add", "."])?
+    must_git(proj, ["commit", "-qm", "first commit"])?
+    std.sys.write_text(std.path.join(proj, "src/a.txt"), "one\nthree\n")?
+}
+
+test "actions move the screen through list, files and git" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodpool-block")?
+        let root = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        make(root)?
+
+        let t = turn(root, "", call("show", "{\"project\":\"demo\"}"))
+        assert t.screen.contains("Demo Thing") && t.screen.contains("hello there")
+        assert !t.screen.contains("<p align")
+
+        t = turn(root, t.state, call("search", "{\"query\":\"demo\"}"))
+        assert t.screen.contains("1 of 3")
+
+        t = turn(root, t.state, call("files", "{}"))
+        t = turn(root, t.state, call("open_entry", "{\"path\":\"src\"}"))
+        t = turn(root, t.state, call("open_entry", "{\"path\":\"src/a.txt\"}"))
+        assert t.screen.contains("three")
+
+        t = turn(root, t.state, call("git", "{}"))
+        assert t.screen.contains("+three") && t.screen.contains("first commit")
+        t = turn(root, t.state, call("show_diff", "{\"change\":\"w:src/a.txt\"}"))
+        assert t.reply.contains("\"ok\":true")
+
+        t = turn(root, t.state, call("shell", "{\"project\":\"demo\"}"))
+        assert t.last.contains("session.new_split") && t.last.contains("rexkit.here")
+
+        t = turn(root, t.state, call("show", "{\"project\":\"nope\"}"))
+        assert t.reply.contains("no such project")
+        // Filtered out, so showing it drops the search.
+        t = turn(root, t.state, call("show", "{\"project\":\"other\"}"))
+        assert t.screen.contains("3 of 3")
+    }
+}
+
+test "marking a project by name leaves the screen where it was" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodpool-mark")?
+        let root = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        make(root)?
+
+        let t = turn(root, "", call("show", "{\"project\":\"other\"}"))
+        t = turn(root, t.state, call("pin", "{\"project\":\"demo\",\"pinned\":true}"))
+        assert t.reply.contains("\"pinned\":true")
+        t = turn(root, t.state, call("pin", "{\"project\":\"demo\",\"pinned\":true}"))
+        t = turn(root, t.state, call("note", "{\"project\":\"demo\",\"text\":\"hi\"}"))
+        t = turn(root, t.state, call("set_status", "{\"project\":\"demo\",\"status\":\"paused\"}"))
+        assert t.state.contains("\\\"selected\\\":\\\"other\\\"")
+        let marks = std.sys.Fs.read_text(std.path.join(root, "bloodpool/data/state.json"))?
+        assert marks.contains("\"dir\":\"demo\"") && marks.contains("\"pinned\":true") && marks.contains("\"note\":\"hi\"") && marks.contains("\"status\":\"paused\"")
+    }
+}
+
+test "read returns records and stays inside the project" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodpool-read")?
+        let root = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        make(root)?
+
+        let t = turn(root, "", ask("{\"source\":\"uncommitted\"}"))
+        assert t.reply.contains("\"total\":1") && t.reply.contains("\"id\":\"demo\"") && t.reply.contains("\"changes\":1")
+        t = turn(root, "", ask("{\"source\":\"changes\",\"project\":\"demo\"}"))
+        assert t.reply.contains("\"id\":\"w:src/a.txt\"")
+        t = turn(root, "", ask("{\"source\":\"diff\",\"project\":\"demo\"}"))
+        assert t.reply.contains("+three")
+        t = turn(root, "", ask("{\"source\":\"files\",\"project\":\"demo\",\"path\":\"src\"}"))
+        assert t.reply.contains("\"total\":1") && t.reply.contains("\"id\":\"src/a.txt\"")
+
+        std.sys.write_text(std.path.join(root, "demo/new.txt"), "fresh\n")?
+        std.sys.Fs.make_dir_all(std.path.join(root, "demo/added"))?
+        std.sys.write_text(std.path.join(root, "demo/added/b.txt"), "b\n")?
+        t = turn(root, "", ask("{\"source\":\"diff\",\"project\":\"demo\",\"change\":\"w:new.txt\"}"))
+        assert t.reply.contains("not yet tracked") && t.reply.contains("+fresh")
+        t = turn(root, "", ask("{\"source\":\"diff\",\"project\":\"demo\",\"change\":\"w:added/\"}"))
+        assert t.reply.contains("is a new folder")
+
+        for path in ["../secret.txt", "src/../../secret.txt", "/etc/hosts", ".git/config"] {
+            t = turn(root, "", ask("{\"source\":\"file\",\"project\":\"demo\",\"path\":\"$path\"}"))
+            assert t.reply.contains("not a path inside") && !t.reply.contains("not yours")
+        }
+        // Nothing that looks like an option reaches git.
+        let out = std.path.join(root, "written")
+        for change in ["c:--output=$out", "w:--output=$out", "c:HEAD"] {
+            t = turn(root, "", ask("{\"source\":\"diff\",\"project\":\"demo\",\"change\":\"$change\"}"))
+            assert t.reply.contains("no such change")
+        }
+        t = turn(root, "", ask("{\"source\":\"commits\",\"project\":\"demo\",\"branch\":\"--output=$out\"}"))
+        assert t.reply.contains("no such branch") && !std.sys.Fs.exists(out)?
+        t = turn(root, "", ask("{\"source\":\"file\",\"project\":\"..\",\"path\":\"secret.txt\"}"))
+        assert t.reply.contains("no such project")
+    }
+}

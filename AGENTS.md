@@ -9,7 +9,7 @@ export PATH="$HOME/.blood/bin:$PATH"   # if `blood` is not found
 blood check --all-errors
 blood test
 blood lint .
-scripts/check.sh      # all of the above, plus the example end to end; what CI runs
+scripts/check.sh      # what CI runs: check, test, lint (not the bloodpool sample), build both examples, try the counter
 ```
 
 Blood is pre-alpha and changes often, so check its own docs rather than memory: `blood guide`, `blood guide list`, `blood map --sig 'std.*'`, `blood show --docs <name>`. Written against Blood 0.0.28 and Rex 1.1.0-preview.4.
@@ -25,7 +25,9 @@ Blood is pre-alpha and changes often, so check its own docs rather than memory: 
 | `rexkit/lua.blood` | The generated `init.lua` and `block.lua` (the renderer), `install` and `uninstall` |
 | `rexkit/frame.blood` | `Frame` and `DrawOp` for the display-only canvas, and text helpers |
 | `rexkit/*_tests.blood` | Tests |
-| `examples/counter/` | A runnable block, as its own package (listed in `workspace.blood`) |
+| `examples/counter/` | The smallest block, as its own package (listed in `workspace.blood`) |
+| `examples/bloodpool/` | A larger block: a projects browser over files and Git |
+| `docs/declarative-ui.md` | How block authors follow the rule below. Keep it true when the API changes. |
 
 The library is the package in `rexkit/`, not the repository root, so that others can depend on it over Git with `--path rexkit`: Blood refuses to export or load a package with a symlink in it, and `CLAUDE.md` at the root is a symlink to this file. Keep symlinks out of `rexkit/` and `examples/`.
 

@@ -1,0 +1,6 @@
+Package {
+    name: "bloodpool"
+    version: "0.1.0"
+    entry: "bloodpool.block.main"
+    deps: [Dep { name: "rexkit", source: .Path { path: "../../rexkit" } }]
+}

@@ -1,0 +1,758 @@
+/// An overview of the projects in one folder, as a Rex block. The block is a list of named actions
+/// and a description of the screen, so a script can do all that the keys can.
+/// Rex runs the program once per event, so the project scan is cached in `cache.json`.
+namespace bloodpool.block
+
+/// A scan older than this is redone.
+const STALE_S: i64 = 600
+/// Longer files and diffs are cut on screen. `read` pages through all of them.
+const SHOWN_LINES: u64 = 1500
+
+/// What the block remembers between events.
+@derive(std.Json)
+pub struct Screen {
+    pub query: str = ""
+    pub status: str = ""
+    pub kind: str = ""
+    pub category: str = ""
+    pub selected: str = ""
+    /// `overview`, `files` or `git`.
+    pub tab: str = "overview"
+    pub expanded: Vec<str> = []
+    /// File shown in Files; empty for the README.
+    pub file: str = ""
+    /// Diff shown: `c:<hash>`, `w:<path>`, or empty for the latest.
+    pub doc: str = ""
+    /// Branch whose log is listed; empty for HEAD.
+    pub branch: str = ""
+    pub message: str = ""
+}
+
+@derive(std.Json)
+pub struct Cache {
+    pub at: str
+    pub projects: Vec<bloodpool.Project>
+}
+
+pub struct App {
+    pub ui: Screen
+    pub st: bloodpool.State
+}
+
+// ---- loading ----
+
+fn read_or_empty(path: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+}
+
+fn fresh(at: str) -> bool needs { std.sys.Clock } {
+    try {
+        let then = std.time.parse_rfc3339(at)?
+        std.time.add(then, std.time.seconds(STALE_S))? > std.sys.Clock.wall()
+    } catch {
+        std.Malformed { .. } => false
+        std.Overflow { .. } => false
+    }
+}
+
+fn rescan(mut st: bloodpool.State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    bloodpool.scan(mut st)
+    let cache = Cache { at: std.time.format_rfc3339(std.sys.Clock.wall()), projects: st.projects.clone() }
+    try {
+        std.sys.Fs.make_dir_all(st.data)?
+        std.sys.write_text(std.path.join(st.data, "cache.json"), std.json.encode(cache))?
+    } catch {
+        // The next event scans again.
+        std.sys.IoError { .. } => {}
+    }
+}
+
+/// Marks can change outside this block, so they are read on every event rather than cached.
+fn apply_marks(mut st: bloodpool.State) needs { std.sys.Fs } {
+    let marks = bloodpool.load_marks(st.data)
+    for p in mut st.projects {
+        p.pinned = false
+        p.note = ""
+        p.status = p.auto_status.clone()
+        for m in marks {
+            if m.dir != p.dir { continue }
+            p.pinned = m.pinned
+            p.note = m.note.clone()
+            if !m.status.is_empty() { p.status = m.status.clone() }
+        }
+    }
+    bloodpool.sort_projects(mut st)
+}
+
+fn load_projects(mut st: bloodpool.State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let text = read_or_empty(std.path.join(st.data, "cache.json"))
+    let found = false
+    try {
+        let c = std.json.decode<Cache>(text)?
+        if fresh(c.at) {
+            st.projects = c.projects.clone()
+            found = true
+        }
+    } catch {
+        std.json.Bad { .. } => {}
+    }
+    if found { apply_marks(mut st) } else { rescan(mut st) }
+}
+
+pub fn load(mut app: App, move saved: str, move options: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        app.ui = std.json.decode<Screen>(saved)?
+    } catch {
+        // A new block, or state saved by another version.
+        std.json.Bad { .. } => {}
+    }
+    load_projects(mut app.st)
+    refilter(mut app)
+}
+
+pub fn save(app: App) -> str { std.json.encode(app.ui) }
+
+// ---- the list ----
+
+fn sync_filters(mut app: App) {
+    app.st.query = app.ui.query.clone()
+    app.st.f_status = app.ui.status.clone()
+    app.st.f_kind = app.ui.kind.clone()
+    app.st.f_category = app.ui.category.clone()
+}
+
+fn listed(app: App, dir: str) -> bool {
+    app.st.projects.any { p => p.dir == dir && bloodpool.matches(app.st, p) }
+}
+
+/// Shows another project, from the top.
+fn pick(mut app: App, dir: str) {
+    if app.ui.selected == dir { return }
+    app.ui.selected = dir.clone()
+    app.ui.expanded = []
+    app.ui.file = ""
+    app.ui.doc = ""
+    app.ui.branch = ""
+}
+
+/// Keeps the selection on a project that passes the filters.
+fn refilter(mut app: App) {
+    sync_filters(mut app)
+    if listed(app, app.ui.selected) { return }
+    let first = ""
+    for p in app.st.projects {
+        if bloodpool.matches(app.st, p) {
+            first = p.dir.clone()
+            break
+        }
+    }
+    if !first.is_empty() { pick(mut app, first) }
+}
+
+fn clear_filters(mut app: App) {
+    app.ui.query = ""
+    app.ui.status = ""
+    app.ui.kind = ""
+    app.ui.category = ""
+    sync_filters(mut app)
+}
+
+/// The statuses, types or categories that projects have.
+fn values(st: bloodpool.State, field: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in st.projects {
+        let v = if field == "status" { p.status.clone() } else if field == "kind" { p.kind.clone() } else { p.category.clone() }
+        if !v.is_empty() && !out.contains(v) { out.push(v.clone()) }
+    }
+    out.sort()
+    out
+}
+
+fn statuses() -> Vec<str> { ["active", "paused", "experiment", "reference", "done", "archived"] }
+
+// ---- checking what a caller asks for ----
+
+fn known(st: bloodpool.State, dir: str) -> bool {
+    st.projects.any { p => p.dir == dir }
+}
+
+fn path_of(st: bloodpool.State, dir: str) -> str {
+    std.path.join(st.root, dir)
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let found = std.sys.Fs.stat(path)?
+        found.kind is .Dir
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Whether `rel` names something inside the project: no `..`, no `.git` (remote URLs can hold
+/// tokens), and no folder on the way that is a link leading elsewhere.
+fn inside(project: str, rel: str) -> bool needs { std.sys.Fs } {
+    if rel.is_empty() || rel.starts_with("/") { return false }
+    let parts = rel.split("/")
+    let at = project.clone()
+    for i in 0..parts.len() {
+        if parts[i] == "" || parts[i] == "." || parts[i] == ".." || std.text.ascii_lower_str(parts[i]) == ".git" { return false }
+        at = std.path.join(at, parts[i])
+        if i + 1 < parts.len() && !is_dir(at) { return false }
+    }
+    true
+}
+
+fn is_hash(s: str) -> bool {
+    if s.len() < 4 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+fn after_colon(s: str) -> str {
+    if s.len() < 2 { return "" }
+    let rest: view str = s[2..s.len()]
+    rest.to_owned()
+}
+
+/// The diff `change` names, or `.None` when it names none.
+fn diff_of(project: str, change: str) -> Option<bloodpool.Doc> needs { std.sys.Fs, std.sys.Process } {
+    let what = after_colon(change)
+    if change.starts_with("c:") && is_hash(what) { return .Some(bloodpool.git_commit(project, what)) }
+    if change.starts_with("w:") {
+        // Only paths git reports as changed: a deleted file is one, and is not on disk.
+        let info = bloodpool.git_info(project)
+        for c in info.changes {
+            if c.path != what { continue }
+            if c.code != "??" { return .Some(bloodpool.git_change(project, what)) }
+            if is_dir(std.path.join(project, what)) { return .None }
+            let lines: Vec<str> = ["new file, not yet tracked"]
+            for line in bloodpool.read_doc(project, what).lines {
+                lines.push("+$line")
+            }
+            return .Some(bloodpool.Doc { title: what.clone(), key: what.clone(), lines, is_diff: true })
+        }
+    }
+    .None
+}
+
+fn latest_change(info: bloodpool.GitInfo) -> str {
+    if info.changes.len() > 0 { "w:${info.changes[0].path}" }
+    else if info.commits.len() > 0 { "c:${info.commits[0].hash}" }
+    else { "" }
+}
+
+fn has_branch(info: bloodpool.GitInfo, name: str) -> bool {
+    info.branches.any { b => b.name == name }
+}
+
+// ---- the screen ----
+
+fn status_tone(status: str) -> str {
+    match status {
+        "active" => "good"
+        "paused" => "warn"
+        "experiment" => "accent"
+        _ => "muted"
+    }
+}
+
+fn short_age(rel: str) -> str {
+    let words = rel.split(" ").map { w => w.clone() }
+    if words.len() < 2 { return "" }
+    let unit = words[1].clone()
+    let letter = if unit.starts_with("second") { "s" } else if unit.starts_with("minute") { "m" } else if unit.starts_with("hour") { "h" }
+    else if unit.starts_with("day") { "d" } else if unit.starts_with("week") { "w" } else if unit.starts_with("month") { "mo" } else { "y" }
+    "${words[0]}$letter"
+}
+
+fn shown_lines(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines {
+        if out.len() >= SHOWN_LINES {
+            out.push("… ${lines.len() - SHOWN_LINES} more lines")
+            break
+        }
+        out.push(line.clone())
+    }
+    out
+}
+
+/// READMEs often open with HTML and badges, which are only noise as text.
+fn readable(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines {
+        let t = line.trim()
+        if t.starts_with("<") || t.starts_with("[![") { continue }
+        out.push(line.clone())
+    }
+    out
+}
+
+fn list_of(app: App) -> rexkit.List {
+    let rows: Vec<rexkit.Row> = []
+    for p in app.st.projects {
+        if !bloodpool.matches(app.st, p) { continue }
+        rows.push(rexkit.Row {
+            id: p.dir.clone(),
+            label: p.title.clone(),
+            detail: short_age(p.last_rel),
+            marker: if p.pinned { "★" } else { "●" },
+            marker_tone: if p.pinned { "warn" } else { status_tone(p.status) },
+        })
+    }
+    rexkit.List { id: "projects", rows, selected: app.ui.selected.clone(), select: "show", param: "project", empty: "Nothing matches. x clears." }
+}
+
+fn overview(app: App, p: bloodpool.Project, mut view: rexkit.View) needs { std.sys.Fs } {
+    let path = path_of(app.st, p.dir)
+    view.fields.push(rexkit.Field { label: "Stack", value: p.stack.clone() })
+    view.fields.push(rexkit.Field { label: "Folder", value: path.clone() })
+    view.fields.push(rexkit.Field { label: "Origin", value: p.origin.clone() })
+    if !p.note.is_empty() { view.fields.push(rexkit.Field { label: "Note", value: p.note.clone(), tone: "warn" }) }
+    let lines: Vec<str> = [p.summary.clone(), ""]
+    if !p.readme.is_empty() {
+        let readme = bloodpool.read_doc(path, p.readme)
+        lines.push("── ${readme.title} ──")
+        for line in readable(readme.lines) {
+            lines.push(line.clone())
+        }
+    }
+    view.document = rexkit.Document { key: "overview:${p.dir}", kind: "markdown", lines: shown_lines(lines) }
+}
+
+fn files(app: App, p: bloodpool.Project, mut view: rexkit.View) needs { std.sys.Fs } {
+    let path = path_of(app.st, p.dir)
+    let rows: Vec<rexkit.Row> = []
+    for row in bloodpool.file_tree(path, app.ui.expanded) {
+        rows.push(rexkit.Row {
+            id: row.path.clone(),
+            label: row.name.clone(),
+            depth: row.depth,
+            marker: if !row.is_dir { " " } else if row.open { "▾" } else { "▸" },
+            tone: if row.is_dir { "accent" } else { "" },
+        })
+    }
+    let name = if app.ui.file.is_empty() { p.readme.clone() } else { app.ui.file.clone() }
+    view.nav = rexkit.List { id: "tree:${p.dir}", rows, selected: app.ui.file.clone(), activate: "open_entry", param: "path", empty: "Empty folder." }
+    if !name.is_empty() && inside(path, name) {
+        let doc = bloodpool.read_doc(path, name)
+        view.document = rexkit.Document { key: "file:${p.dir}/$name", kind: if name.ends_with(".md") { "markdown" } else { "plain" }, title: name.clone(), lines: shown_lines(doc.lines) }
+    }
+}
+
+fn history(app: App, p: bloodpool.Project, mut view: rexkit.View) needs { std.sys.Fs, std.sys.Process } {
+    let path = path_of(app.st, p.dir)
+    let info = bloodpool.git_info(path)
+    if !info.is_repo {
+        view.facts.push(rexkit.Text { text: "not a git repository", tone: "warn" })
+        return
+    }
+    let branch = if has_branch(info, app.ui.branch) { app.ui.branch.clone() } else { "" }
+    let commits = if branch.is_empty() { info.commits.clone() } else { bloodpool.git_log(path, branch) }
+    view.facts.push(rexkit.Text { text: if branch.is_empty() { info.head.clone() } else { "log of $branch" }, tone: "warn" })
+    let rows: Vec<rexkit.Row> = []
+    for c in info.changes {
+        rows.push(rexkit.Row { id: "w:${c.path}", label: c.path.clone(), marker: c.code.clone(), marker_tone: "warn" })
+    }
+    for c in commits {
+        rows.push(rexkit.Row { id: "c:${c.hash}", label: c.subject.clone(), detail: short_age(c.when), marker: c.hash.clone(), marker_tone: "muted" })
+    }
+    let change = app.ui.doc.clone()
+    if change.is_empty() {
+        change = if info.changes.len() > 0 { latest_change(info) } else if commits.len() > 0 { "c:${commits[0].hash}" } else { "" }
+    }
+    view.nav = rexkit.List { id: "git:${p.dir}:$branch", rows, selected: change.clone(), activate: "show_diff", param: "change", empty: "No commits yet." }
+    if diff_of(path, change) is .Some(doc) {
+        view.document = rexkit.Document { key: "diff:${p.dir}:$change", kind: "diff", title: doc.title.clone(), lines: shown_lines(doc.lines) }
+    }
+}
+
+fn unavailable(app: App) -> Vec<rexkit.Unavailable> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<rexkit.Unavailable> = []
+    let ui_files = app.ui.tab == "files" && !app.ui.selected.is_empty()
+    let ui_git = app.ui.tab == "git" && !app.ui.selected.is_empty()
+    if !ui_files { out.push(rexkit.Unavailable { action: "open_entry", reason: "the Files tab is not shown" }) }
+    if !ui_git {
+        out.push(rexkit.Unavailable { action: "show_diff", reason: "the Git tab is not shown" })
+        out.push(rexkit.Unavailable { action: "branch", reason: "the Git tab is not shown" })
+    }
+    if app.ui.query.is_empty() && app.ui.status.is_empty() && app.ui.kind.is_empty() && app.ui.category.is_empty() {
+        out.push(rexkit.Unavailable { action: "reset_filters", reason: "nothing is filtered" })
+    }
+    out
+}
+
+fn choices_of(action: str, param: str, first: str, move rest: Vec<str>) -> rexkit.Choices {
+    let values: Vec<str> = []
+    if !first.is_empty() { values.push(first.clone()) }
+    for v in rest {
+        values.push(v.clone())
+    }
+    rexkit.Choices { action: action.clone(), param: param.clone(), values }
+}
+
+pub fn view(app: App) -> rexkit.View needs { std.sys.Fs, std.sys.Process } {
+    let count: u64 = 0
+    for p in app.st.projects {
+        if bloodpool.matches(app.st, p) { count += 1 }
+    }
+    let summary: Vec<rexkit.Text> = [rexkit.Text { text: "$count of ${app.st.projects.len()}", tone: "muted" }]
+    for (name, value) in [("status", app.ui.status.clone()), ("type", app.ui.kind.clone()), ("category", app.ui.category.clone())] {
+        if !value.is_empty() { summary.push(rexkit.Text { text: "$name:$value", tone: "accent" }) }
+    }
+    let out = rexkit.View {
+        title: "bloodpool",
+        summary,
+        message: app.ui.message.clone(),
+        search: rexkit.Search { action: "search", param: "query", text: app.ui.query.clone() },
+        list: list_of(app),
+        unavailable: unavailable(app),
+    }
+    out.choices.push(choices_of("filter_status", "value", "all", values(app.st, "status")))
+    out.choices.push(choices_of("filter_type", "value", "all", values(app.st, "kind")))
+    out.choices.push(choices_of("filter_category", "value", "all", values(app.st, "category")))
+    for p in app.st.projects {
+        if p.dir != app.ui.selected { continue }
+        out.heading = p.title.clone()
+        out.facts = [
+            rexkit.Text { text: p.status.clone(), tone: status_tone(p.status) },
+            rexkit.Text { text: p.kind.clone() },
+            rexkit.Text { text: p.category.clone() },
+            rexkit.Text { text: if p.last_rel.is_empty() { "no commits" } else { p.last_rel.clone() }, tone: "muted" },
+        ]
+        out.tabs = rexkit.Tabs { items: [rexkit.Tab { id: "overview", label: "1 Overview" }, rexkit.Tab { id: "files", label: "2 Files" }, rexkit.Tab { id: "git", label: "3 Git" }], selected: app.ui.tab.clone() }
+        out.context.push(rexkit.Value { param: "project", value: p.dir.clone() })
+        out.prefill.push(rexkit.Value { action: "note", param: "text", value: p.note.clone() })
+        out.prefill.push(rexkit.Value { action: "set_status", param: "status", value: p.status.clone() })
+        if app.ui.tab == "files" { files(app, p, mut out) }
+        else if app.ui.tab == "git" {
+            let names = bloodpool.git_info(path_of(app.st, p.dir)).branches.map { b => b.name.clone() }
+            out.choices.push(choices_of("branch", "branch", "HEAD", move names))
+            history(app, p, mut out)
+        } else { overview(app, p, mut out) }
+    }
+    out
+}
+
+// ---- actions ----
+
+fn open_editor(dir: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    // Rex gives plugins a short PATH, so editors are looked up by their usual locations.
+    if std.sys.Env.var_non_empty("BLOODPOOL_EDITOR") is .Some(editor) {
+        return bloodpool.run_program(editor, [dir.clone()])
+    }
+    for code in ["/opt/homebrew/bin/code", "/usr/local/bin/code"] {
+        if bloodpool.path_exists(code) { return bloodpool.run_program(code.clone(), [dir.clone()]) }
+    }
+    bloodpool.run_program("/usr/bin/open", ["-a", "Visual Studio Code", dir.clone()])
+}
+
+fn open_shell(dir: str, mut cmds: rexkit.Cmds) {
+    let cwd = rexkit.quote_json(dir)
+    cmds.call("session.new_split", "{\"session_id\":\"${rexkit.HERE}\",\"anchor_id\":\"${rexkit.HERE}\",\"direction\":\"vertical\",\"side\":\"after\",\"focus\":true,\"layout\":{\"block\":{\"flavor\":\"com.superlogical.terminal.shell\",\"options\":{\"cwd\":$cwd}}}}")
+}
+
+/// Changes one project's marks and saves them, without moving what is on screen.
+fn mark(mut app: App, name: str, args: rexkit.Args, mut cmds: rexkit.Cmds) needs { std.sys.Fs } {
+    let dir = args.str("project")
+    let reply = ""
+    for p in mut app.st.projects {
+        if p.dir != dir { continue }
+        if name == "pin" {
+            p.pinned = if args.has("pinned") { args.flag("pinned") } else { !p.pinned }
+        } else if name == "set_status" {
+            p.status = args.str("status")
+        } else {
+            p.note = args.str("text")
+        }
+        reply = "{\"project\":${rexkit.quote_json(dir)},\"pinned\":${p.pinned},\"status\":${rexkit.quote_json(p.status)},\"note\":${rexkit.quote_json(p.note)}}"
+    }
+    let failed = bloodpool.save_marks(app.st)
+    if !failed.is_empty() {
+        cmds.fail(failed)
+        return
+    }
+    bloodpool.sort_projects(mut app.st)
+    cmds.reply(reply)
+}
+
+pub fn act(mut app: App, move name: str, move args: rexkit.Args, mut cmds: rexkit.Cmds) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    app.ui.message = ""
+    let dir = args.str("project")
+    if args.has("project") && !known(app.st, dir) {
+        cmds.fail("no such project: $dir")
+        return
+    }
+    match name {
+        "show" => {
+            if !listed(app, dir) { clear_filters(mut app) }
+            pick(mut app, dir)
+            if args.has("tab") { app.ui.tab = args.str("tab") }
+        }
+        "overview" => app.ui.tab = "overview"
+        "files" => app.ui.tab = "files"
+        "git" => app.ui.tab = "git"
+        "open_entry" => {
+            let path = args.str("path")
+            let project = path_of(app.st, app.ui.selected)
+            let full = std.path.join(project, path)
+            if !inside(project, path) || !bloodpool.path_exists(full) {
+                cmds.fail("no such file in ${app.ui.selected}: $path")
+            } else if !is_dir(full) {
+                app.ui.file = path.clone()
+            } else if app.ui.expanded.contains(path) {
+                app.ui.expanded.retain { p => p != path }
+            } else {
+                app.ui.expanded.push(path.clone())
+            }
+        }
+        "show_diff" => {
+            let change = args.str("change")
+            if diff_of(path_of(app.st, app.ui.selected), change) is .None { cmds.fail("no such change: $change") }
+            else { app.ui.doc = change.clone() }
+        }
+        "branch" => {
+            let branch = args.str("branch")
+            if branch != "HEAD" && !has_branch(bloodpool.git_info(path_of(app.st, app.ui.selected)), branch) {
+                cmds.fail("no such branch: $branch")
+            } else {
+                app.ui.branch = if branch == "HEAD" { "" } else { branch.clone() }
+                app.ui.doc = ""
+            }
+        }
+        "search" => {
+            app.ui.query = args.str("query")
+            refilter(mut app)
+        }
+        "filter_status" | "filter_type" | "filter_category" => {
+            let field = if name == "filter_status" { "status" } else if name == "filter_type" { "kind" } else { "category" }
+            let value = args.str("value")
+            if value != "all" && !values(app.st, field).contains(value) {
+                cmds.fail("no project has that: $value")
+                return
+            }
+            let next = if value == "all" { "" } else { value.clone() }
+            if field == "status" { app.ui.status = next.clone() }
+            else if field == "kind" { app.ui.kind = next.clone() }
+            else { app.ui.category = next.clone() }
+            refilter(mut app)
+        }
+        "reset_filters" => {
+            clear_filters(mut app)
+            refilter(mut app)
+        }
+        "pin" | "set_status" | "note" => mark(mut app, name, args, mut cmds)
+        "editor" => {
+            let failed = open_editor(path_of(app.st, dir))
+            if failed.is_empty() { app.ui.message = "Opened $dir in the editor" } else { cmds.fail(failed) }
+        }
+        "shell" => open_shell(path_of(app.st, dir), mut cmds)
+        "rescan" => {
+            rescan(mut app.st)
+            refilter(mut app)
+            app.ui.message = "Rescanned ${app.st.projects.len()} projects"
+            cmds.reply("{\"projects\":${app.st.projects.len()}}")
+        }
+        _ => cmds.fail("unknown action: $name")
+    }
+}
+
+// ---- reading ----
+
+fn record(id: str, move fields: str) -> str {
+    "{\"id\":${rexkit.quote_json(id)}$fields}"
+}
+
+fn field(name: str, value: str) -> str {
+    ",\"$name\":${rexkit.quote_json(value)}"
+}
+
+fn lines_of(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        out.push(record("${i + 1}", field("text", lines[i])))
+    }
+    out
+}
+
+pub fn read(app: App, source: str, args: rexkit.Args, mut cmds: rexkit.Cmds) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<str> = []
+    if source == "projects" || source == "uncommitted" {
+        for p in app.st.projects {
+            let changes = if source == "uncommitted" { bloodpool.git_changed(path_of(app.st, p.dir)) } else { 0 }
+            if source == "uncommitted" && changes == 0 { continue }
+            let row = "${field("title", p.title)}${field("status", p.status)}${field("type", p.kind)}${field("category", p.category)}${field("last_commit", p.last_rel)}"
+            if source == "uncommitted" { row.push(",\"changes\":$changes") }
+            else { row.push(",\"pinned\":${p.pinned}${field("note", p.note)}") }
+            out.push(record(p.dir, move row))
+        }
+        return out
+    }
+
+    let dir = args.str("project")
+    if !known(app.st, dir) {
+        cmds.fail(if dir.is_empty() { "$source needs a project" } else { "no such project: $dir" })
+        return out
+    }
+    let project = path_of(app.st, dir)
+    let path = args.str("path")
+    if !path.is_empty() && !inside(project, path) {
+        cmds.fail("not a path inside $dir: $path")
+        return out
+    }
+    match source {
+        "project" => {
+            for p in app.st.projects {
+                if p.dir != dir { continue }
+                out.push(record(p.dir, "${field("title", p.title)}${field("summary", p.summary)}${field("stack", p.stack)}${field("folder", project)}${field("origin", p.origin)}${field("readme", p.readme)}${field("note", p.note)}"))
+            }
+        }
+        "files" => {
+            let expanded: Vec<str> = []
+            let parts = path.split("/")
+            let at = ""
+            for part in parts {
+                if part == "" { continue }
+                at = if at.is_empty() { part.clone() } else { "$at/$part" }
+                expanded.push(at.clone())
+            }
+            let under = if path.is_empty() { "" } else { "$path/" }
+            for row in bloodpool.file_tree(project, expanded) {
+                if !row.path.starts_with(under) || row.path != "$under${row.name}" { continue }
+                out.push(record(row.path, field("kind", if row.is_dir { "folder" } else { "file" })))
+            }
+        }
+        "file" => {
+            if path.is_empty() || !bloodpool.path_exists(std.path.join(project, path)) { cmds.fail("file needs the path of a file in $dir") }
+            else { return lines_of(bloodpool.read_doc(project, path).lines) }
+        }
+        "changes" => {
+            for c in bloodpool.git_info(project).changes {
+                out.push(record("w:${c.path}", "${field("code", c.code)}${field("path", c.path)}"))
+            }
+        }
+        "commits" => {
+            let branch = args.str("branch")
+            let info = bloodpool.git_info(project)
+            if !branch.is_empty() && !has_branch(info, branch) {
+                cmds.fail("no such branch: $branch")
+                return out
+            }
+            let commits = if branch.is_empty() { info.commits.clone() } else { bloodpool.git_log(project, branch) }
+            for c in commits {
+                out.push(record("c:${c.hash}", "${field("when", c.when)}${field("who", c.who)}${field("subject", c.subject)}"))
+            }
+        }
+        "branches" => {
+            for b in bloodpool.git_info(project).branches {
+                out.push(record(b.name, field("when", b.when)))
+            }
+        }
+        "diff" => {
+            let change = args.str("change")
+            if change.is_empty() { change = latest_change(bloodpool.git_info(project)) }
+            if diff_of(project, change) is .Some(doc) { return lines_of(doc.lines) }
+            if change.ends_with("/") { cmds.fail("$change is a new folder: list it with the files source, path ${after_colon(change)}") }
+            else { cmds.fail("no such change in $dir: $change") }
+        }
+        _ => cmds.fail("unknown source: $source")
+    }
+    out
+}
+
+// ---- the block ----
+
+pub fn new_app(root: str, data: str) -> App {
+    App { ui: Screen {}, st: bloodpool.State { root: root.clone(), data: data.clone() } }
+}
+
+fn project_param() -> rexkit.Param {
+    rexkit.Param { name: "project", prompt: "Project folder:" }
+}
+
+fn filter_action(name: str, title: str, key: str, what: str) -> rexkit.Action {
+    rexkit.Action { name: name.clone(), title: title.clone(), description: "List only projects with this $what; `all` for every one.", key: key.clone(), params: [rexkit.Param { name: "value", prompt: title.clone() }] }
+}
+
+fn actions() -> Vec<rexkit.Action> {
+    [
+        rexkit.Action { name: "show", title: "Show project", description: "Move the block to a project, and a tab of it. The one way to change which project is shown.", params: [project_param(), rexkit.Param { name: "tab", optional: true, choices: ["overview", "files", "git"] }] },
+        rexkit.Action { name: "overview", title: "Overview", description: "Show the Overview tab.", key: "1" },
+        rexkit.Action { name: "files", title: "Files", description: "Show the Files tab.", key: "2" },
+        rexkit.Action { name: "git", title: "Git", description: "Show the Git tab.", key: "3" },
+        rexkit.Action { name: "open_entry", title: "Open entry", description: "In the Files tab: show a file, or open or close a folder.", params: [rexkit.Param { name: "path" }] },
+        rexkit.Action { name: "show_diff", title: "Show diff", description: "In the Git tab: show a change (`w:<path>`) or a commit (`c:<hash>`).", params: [rexkit.Param { name: "change" }] },
+        rexkit.Action { name: "branch", title: "Branch", description: "In the Git tab: list a branch's commits.", key: "b", params: [rexkit.Param { name: "branch", prompt: "Log of branch" }] },
+        rexkit.Action { name: "search", title: "Search", description: "Search titles, summaries, stacks and notes.", key: "/", params: [rexkit.Param { name: "query" }] },
+        filter_action("filter_status", "Status filter", "f", "status"),
+        filter_action("filter_type", "Type filter", "t", "type"),
+        filter_action("filter_category", "Category filter", "c", "category"),
+        rexkit.Action { name: "reset_filters", title: "Clear filters", description: "Drop the search and every filter.", key: "x" },
+        rexkit.Action { name: "pin", title: "Pin", description: "Pin or unpin a project (its id in read projects). Without `pinned` it flips.", key: "p", params: [project_param(), rexkit.Param { name: "pinned", kind: "boolean", optional: true }] },
+        rexkit.Action { name: "set_status", title: "Set status", description: "Set the status of a project (its id in read projects).", key: "s", params: [project_param(), rexkit.Param { name: "status", choices: statuses(), prompt: "Status" }] },
+        rexkit.Action { name: "note", title: "Note", description: "Replace a project's note (it does not append); empty text removes it. `project` is its id in read projects.", key: "n", params: [project_param(), rexkit.Param { name: "text", prompt: "Note:" }] },
+        rexkit.Action { name: "editor", title: "Editor", description: "Open a project's folder in the editor.", key: "e", params: [project_param()] },
+        rexkit.Action { name: "shell", title: "Shell", description: "Open a shell in a project's folder, beside the block.", key: "o", params: [project_param()] },
+        rexkit.Action { name: "rescan", title: "Rescan", description: "Read the projects folder again.", key: "r" },
+    ]
+}
+
+fn needed(name: str) -> rexkit.Param {
+    rexkit.Param { name: name.clone() }
+}
+
+fn may(name: str) -> rexkit.Param {
+    rexkit.Param { name: name.clone(), optional: true }
+}
+
+fn sources() -> Vec<rexkit.Source> {
+    [
+        rexkit.Source { name: "projects", description: "every project, with status, pin and note; its id is what a `project` argument takes" },
+        rexkit.Source { name: "uncommitted", description: "projects with uncommitted changes" },
+        rexkit.Source { name: "project", description: "one project's summary, folder and README name", params: [needed("project")] },
+        rexkit.Source { name: "files", description: "the entries of the project's folder, or of `path` inside it", params: [needed("project"), may("path")] },
+        rexkit.Source { name: "file", description: "a file's lines", params: [needed("project"), needed("path")] },
+        rexkit.Source { name: "changes", description: "uncommitted paths", params: [needed("project")] },
+        rexkit.Source { name: "commits", description: "recent commits, of HEAD unless `branch` is given", params: [needed("project"), may("branch")] },
+        rexkit.Source { name: "branches", description: "recent branches", params: [needed("project")] },
+        rexkit.Source { name: "diff", description: "one diff's lines: `change` is an id from changes or commits; without it, the first uncommitted path, or else the latest commit", params: [needed("project"), may("change")] },
+    ]
+}
+
+pub fn spec() -> rexkit.Spec {
+    rexkit.Spec {
+        flavor: "dev.bloodpool.projects.pane",
+        plugin: "bloodpool",
+        title: "bloodpool",
+        description: "Browse, search and explore the projects in your dev folder",
+        category: "Tools",
+        keywords: "projects git files readme",
+        timeout_s: 9,
+        actions: actions(),
+        sources: sources(),
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? "."
+    let root = std.sys.Env.var_non_empty("BLOODPOOL_ROOT") ?? std.path.join(home, "dev")
+    let data = std.sys.Env.var_non_empty("BLOODPOOL_DATA") ?? std.path.join(home, ".local/share/bloodpool")
+    rexkit.serve(
+        spec(),
+        new_app(root, data),
+        { mut app, move saved, move options => load(mut app, move saved, move options) },
+        { app => view(app) },
+        { mut app, move name, move args, mut cmds => act(mut app, move name, move args, mut cmds) },
+        { app, source, args, mut cmds => read(app, source, args, mut cmds) },
+        save,
+    )
+}

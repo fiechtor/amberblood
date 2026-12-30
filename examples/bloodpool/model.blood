@@ -1,0 +1,105 @@
+namespace bloodpool
+
+/// One row of the optional `index.json`: what a person or an agent wrote about a project.
+@derive(std.Json)
+pub struct IndexRow {
+    pub dir: str
+    pub title: str
+    pub summary: str
+    pub category: str
+    pub stack: str
+    pub origin: str
+    pub status: str
+    pub r#type: str
+}
+
+@derive(std.Json)
+pub struct IndexFile {
+    pub projects: Vec<IndexRow>
+}
+
+/// What you set yourself, kept in `state.json` in the data folder.
+@derive(std.Json)
+pub struct Mark {
+    pub dir: str
+    pub pinned: bool
+    pub status: str
+    pub note: str
+}
+
+@derive(std.Json)
+pub struct MarkFile {
+    pub marks: Vec<Mark>
+}
+
+@derive(std.Json)
+pub struct Project {
+    pub dir: str
+    pub title: str
+    pub summary: str
+    pub category: str
+    pub kind: str
+    pub stack: str
+    pub origin: str
+    pub status: str
+    pub auto_status: str
+    pub readme: str
+    pub pinned: bool
+    pub note: str
+    pub last_commit: u64
+    pub last_rel: str
+}
+
+pub struct TreeRow {
+    pub path: str
+    pub name: str
+    pub depth: u64
+    pub is_dir: bool
+    pub open: bool
+}
+
+pub struct Commit {
+    pub hash: str
+    pub when: str
+    pub who: str
+    pub subject: str
+    pub refs: str
+}
+
+pub struct Change {
+    pub code: str
+    pub path: str
+}
+
+pub struct Branch {
+    pub name: str
+    pub when: str
+}
+
+pub struct GitInfo {
+    pub is_repo: bool = false
+    pub head: str = ""
+    pub remote: str = ""
+    pub changes: Vec<Change> = []
+    pub branches: Vec<Branch> = []
+    pub commits: Vec<Commit> = []
+}
+
+/// The text of a file, a diff or a commit.
+pub struct Doc {
+    pub title: str = ""
+    pub key: str = ""
+    pub lines: Vec<str> = []
+    pub is_diff: bool = false
+}
+
+pub struct State {
+    pub root: str
+    /// Where `index.json`, `state.json` and the scan cache are.
+    pub data: str
+    pub projects: Vec<Project> = []
+    pub query: str = ""
+    pub f_status: str = ""
+    pub f_kind: str = ""
+    pub f_category: str = ""
+}

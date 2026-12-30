@@ -1,0 +1,92 @@
+namespace bloodpool
+
+/// Cuts `s` to at most `max` bytes on a character boundary, marking the cut.
+pub fn clip(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    let end = s.floor_char_boundary(max)
+    let head: view str = s[0..end]
+    let out = head.to_owned()
+    out.push("…")
+    out
+}
+
+/// Turns Markdown or HTML inline markup into plain text.
+pub fn plain(line: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = line.len()
+    loop (i: u64 = 0, in_tag: bool = false) {
+        if i >= n { break }
+        let c = line.byte(i)
+        if in_tag { continue(i + 1, c != '>') }
+        if c == '<' { continue(i + 1, true) }
+        if c == '*' || c == '`' { continue(i + 1, false) }
+        if c == '!' && i + 1 < n && line.byte(i + 1) == '[' {
+            // An image or badge goes entirely, alt text included.
+            let j = i + 2
+            while j < n && line.byte(j) != ')' {
+                j += 1
+            }
+            continue(j + 1, false)
+        }
+        if c == '[' { continue(i + 1, false) }
+        if c == ']' {
+            // Drop a link target: `](url)` or `][ref]`.
+            if i + 1 < n && (line.byte(i + 1) == '(' || line.byte(i + 1) == '[') {
+                let close: u8 = if line.byte(i + 1) == '(' { ')' } else { ']' }
+                let j = i + 2
+                while j < n && line.byte(j) != close {
+                    j += 1
+                }
+                continue(j + 1, false)
+            }
+            continue(i + 1, false)
+        }
+        out.push_byte(c)
+        continue(i + 1, false)
+    }
+    let text = out.to_str() ?? ""
+    text.trim().clone()
+}
+
+fn is_generic_title(t: str) -> bool {
+    let low = std.text.ascii_lower_str(t)
+    low.starts_with("welcome to") || low == "getting started" || low == "readme" || low == "introduction"
+}
+
+/// The first top-level heading of a README, or `""` when it has no useful one.
+pub fn readme_title(text: str) -> str {
+    let lines = text.lines()
+    let fenced = false
+    for i in 0..lines.len() {
+        if i > 80 { break }
+        let line = lines[i].trim().clone()
+        if line.starts_with("```") {
+            fenced = !fenced
+            continue
+        }
+        if fenced { continue }
+        let title = ""
+        if line.starts_with("# ") {
+            title = plain(line[2..])
+        } else if line.starts_with("<h1") {
+            title = plain(line)
+        } else if i + 1 < lines.len() && lines[i + 1].starts_with("===") {
+            title = plain(line)
+        }
+        if !title.is_empty() && !is_generic_title(title) { return clip(title, 60) }
+    }
+    ""
+}
+
+test "title skips badges, fences and generic headings" {
+    assert readme_title("```\n# not this\n```\n# [My **App**](http://x) ![b](y)\n") == "My App"
+    assert readme_title("# [![CI](a.svg)](b) Tool") == "Tool"
+    assert readme_title("Welcome\n===\n") == "Welcome"
+    assert readme_title("# Getting Started\n\ntext") == ""
+    assert readme_title("<h1 align=\"center\">Zed</h1>") == "Zed"
+}
+
+test "clip respects characters" {
+    assert clip("héllo", 2) == "h…"
+    assert clip("abc", 8) == "abc"
+}

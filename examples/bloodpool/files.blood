@@ -1,0 +1,100 @@
+namespace bloodpool
+
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.stat(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn list_dir(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.list(path)?
+    } catch {
+        std.sys.IoError { .. } => []
+    }
+}
+
+fn file_len(path: str) -> u64 needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        st.len
+    } catch {
+        std.sys.IoError { .. } => 0
+    }
+}
+
+fn message_doc(rel: str, text: str) -> Doc {
+    Doc { title: rel.clone(), key: rel.clone(), lines: [text.clone()] }
+}
+
+/// Reads `rel` inside `dir` for the reader pane. Binary and very large files are refused.
+pub fn read_doc(dir: str, rel: str) -> Doc needs { std.sys.Fs } {
+    let path = std.path.join(dir, rel)
+    let st_kind = try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind
+    } catch {
+        std.sys.IoError { .. } => std.sys.FileKind.Other
+    }
+    // Symlinks are not followed, so a link cannot lead the reader outside the project.
+    if !(st_kind is .File) { return message_doc(rel, "Not a regular file.") }
+    let size = file_len(path)
+    if size > 1_500_000 { return message_doc(rel, "File is too large to show (${size / 1024} KiB).") }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return message_doc(rel, "Could not read this file.")
+        std.Malformed { .. } => return message_doc(rel, "Binary file (${size} bytes).")
+    }
+    if text.contains("\0") { return message_doc(rel, "Binary file (${size} bytes).") }
+    let lines: Vec<str> = []
+    for l in text.lines() {
+        lines.push(clip(l.replace("\t", "    "), 240))
+    }
+    Doc { title: rel.clone(), key: rel.clone(), lines }
+}
+
+fn add_dir(dir: str, rel: str, depth: u64, expanded: Vec<str>, mut out: Vec<TreeRow>) needs { std.sys.Fs } {
+    let here = if rel.is_empty() { dir.clone() } else { std.path.join(dir, rel) }
+    let entries = list_dir(here)
+    for want_dirs in [true, false] {
+        for e in entries {
+            let is_dir = e.kind is .Dir
+            if is_dir != want_dirs || e.name == ".git" || e.name == ".DS_Store" { continue }
+            if out.len() >= 1200 { return }
+            let path = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+            let open = is_dir && expanded.contains(path)
+            out.push(TreeRow { path: path.clone(), name: e.name.clone(), depth, is_dir, open })
+            if open { add_dir(dir, path, depth + 1, expanded, mut out) }
+        }
+    }
+}
+
+/// The visible rows of the file tree: the top level plus every expanded folder.
+pub fn file_tree(dir: str, expanded: Vec<str>) -> Vec<TreeRow> needs { std.sys.Fs } {
+    let out: Vec<TreeRow> = []
+    add_dir(dir, "", 0, expanded, mut out)
+    out
+}
+
+pub fn find_readme(dir: str) -> str needs { std.sys.Fs } {
+    for e in list_dir(dir) {
+        if !(e.kind is .File) { continue }
+        let low = std.text.ascii_lower_str(e.name)
+        if low == "readme" || low == "readme.md" || low == "readme.markdown" || low == "readme.txt" || low == "readme.rst" || low == "readme.org" {
+            return e.name.clone()
+        }
+    }
+    ""
+}
+
+pub fn project_dirs(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in list_dir(root) {
+        if e.kind is .Dir && !e.name.starts_with(".") { out.push(e.name.clone()) }
+    }
+    out
+}

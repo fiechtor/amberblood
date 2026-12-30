@@ -1,0 +1,132 @@
+namespace bloodpool
+
+fn read_or_empty(path: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+}
+
+fn load_index(data: str) -> Vec<IndexRow> needs { std.sys.Fs } {
+    let text = read_or_empty(std.path.join(data, "index.json"))
+    try {
+        let f = std.json.decode<IndexFile>(text)?
+        f.projects.clone()
+    } catch {
+        std.json.Bad { .. } => []
+    }
+}
+
+pub fn load_marks(data: str) -> Vec<Mark> needs { std.sys.Fs } {
+    let text = read_or_empty(std.path.join(data, "state.json"))
+    if text.is_empty() { return [] }
+    try {
+        let f = std.json.decode<MarkFile>(text)?
+        f.marks.clone()
+    } catch {
+        std.json.Bad { .. } => []
+    }
+}
+
+/// Writes pins, statuses and notes. Returns a message for the status line when it fails.
+pub fn save_marks(s: State) -> str needs { std.sys.Fs } {
+    let marks: Vec<Mark> = []
+    for p in s.projects {
+        let status = if p.status == p.auto_status { "" } else { p.status.clone() }
+        if p.pinned || !status.is_empty() || !p.note.is_empty() {
+            marks.push(Mark { dir: p.dir.clone(), pinned: p.pinned, status, note: p.note.clone() })
+        }
+    }
+    let file = MarkFile { marks }
+    try {
+        std.sys.write_text(std.path.join(s.data, "state.json"), std.json.encode(file))?
+        ""
+    } catch {
+        std.sys.IoError { .. } => "Could not save state.json"
+    }
+}
+
+fn make_project(root: str, dir: str, index: Vec<IndexRow>, marks: Vec<Mark>) -> Project needs { std.sys.Fs, std.sys.Process } {
+    let path = std.path.join(root, dir)
+    let p = Project {
+        dir: dir.clone(), title: "", summary: "Not indexed yet.", category: "Other", kind: "unindexed",
+        stack: "", origin: "", status: "experiment", auto_status: "experiment", readme: "",
+        pinned: false, note: "", last_commit: 0, last_rel: "",
+    }
+    let index_title = ""
+    for r in index {
+        if r.dir != dir { continue }
+        index_title = r.title.clone()
+        p.summary = r.summary.clone()
+        p.category = r.category.clone()
+        p.kind = r.r#type.clone()
+        p.stack = r.stack.clone()
+        p.origin = r.origin.clone()
+        p.status = r.status.clone()
+        p.auto_status = r.status.clone()
+    }
+    p.readme = find_readme(path)
+    let heading = if p.readme.is_empty() { "" } else { readme_title(read_or_empty(std.path.join(path, p.readme))) }
+    p.title = if !heading.is_empty() { heading } else if !index_title.is_empty() { index_title } else { dir.clone() }
+    for m in marks {
+        if m.dir != dir { continue }
+        p.pinned = m.pinned
+        p.note = m.note.clone()
+        if !m.status.is_empty() { p.status = m.status.clone() }
+    }
+    let (at, rel) = git_last(path)
+    p.last_commit = at
+    p.last_rel = rel.clone()
+    p
+}
+
+/// Pinned projects first, then the most recently committed.
+pub fn sort_projects(mut s: State) {
+    s.projects.sort_by { a, b =>
+        if a.pinned != b.pinned {
+            if a.pinned { Ordering.Less } else { Ordering.Greater }
+        } else {
+            b.last_commit.cmp(a.last_commit)
+        }
+    }
+}
+
+pub fn scan(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    let index = load_index(s.data)
+    let marks = load_marks(s.data)
+    let found: Vec<Project> = []
+    for dir in project_dirs(s.root) {
+        found.push(make_project(s.root, dir, index, marks))
+    }
+    s.projects = move found
+    sort_projects(mut s)
+}
+
+pub fn matches(s: State, p: Project) -> bool {
+    if !s.f_status.is_empty() && p.status != s.f_status { return false }
+    if !s.f_kind.is_empty() && p.kind != s.f_kind { return false }
+    if !s.f_category.is_empty() && p.category != s.f_category { return false }
+    if s.query.is_empty() { return true }
+    let hay = std.text.ascii_lower_str("${p.title} ${p.dir} ${p.summary} ${p.stack} ${p.note}")
+    for word in std.text.ascii_lower_str(s.query).split(" ") {
+        if !hay.contains(word) { return false }
+    }
+    true
+}
+
+/// Runs a program. Returns `""`, or why it failed.
+pub fn run_program(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    cmd.timeout_ns = 20_000_000_000
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        if out.status is .Code(0u8) { "" } else { "$program failed: ${clip(out.stderr, 120)}" }
+    } catch {
+        std.sys.IoError { .. } => "Could not start $program"
+    }
+}

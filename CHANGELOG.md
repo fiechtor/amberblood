@@ -5,4 +5,4 @@
 - Write Rex blocks in Blood: a plugin generator, `install` and `uninstall`, ported from RexKit's `rexkit-block`.
 - Declared actions: each is a key, a Rex method and an event. Every block has `ui` and `read`.
 - A view description drawn with Rex's components: lists, tabs, search, fields, documents, key hints, prompts and a choice list.
-- A counter example.
+- A counter example, a projects browser sample (`examples/bloodpool`), and a guide to declarative blocks.

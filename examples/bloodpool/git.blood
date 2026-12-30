@@ -1,0 +1,105 @@
+namespace bloodpool
+
+fn owned(part: view str) -> str { part.to_owned() }
+
+/// Runs a read-only git command in `dir`. Returns `""` when git fails.
+/// Repository config cannot start helper programs: fsmonitor, external diff and textconv are off.
+fn git(dir: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.cwd = dir.clone()
+    cmd.timeout_ns = 15_000_000_000
+    for a in ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "color.ui=false"] {
+        cmd.args.push(a.clone())
+    }
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        if out.status is .Code(0u8) { out.stdout.clone() } else { "" }
+    } catch {
+        std.sys.IoError { .. } => ""
+    }
+}
+
+/// Seconds and relative age of the last commit, for a directory that is itself a repository.
+pub fn git_last(dir: str) -> (u64, str) needs { std.sys.Process, std.sys.Fs } {
+    if !path_exists(std.path.join(dir, ".git")) { return (0, "") }
+    let out = git(dir, ["log", "-1", "--format=%ct|%cr"])
+    let parts = out.trim().split("|")
+    if parts.len() < 2 { return (0, "") }
+    (std.num.parse_u64(parts[0]) ?? 0, parts[1].clone())
+}
+
+pub fn git_log(dir: str, rev: str) -> Vec<Commit> needs { std.sys.Process } {
+    let out = git(dir, ["log", "-n", "80", "--pretty=%h%x09%cr%x09%an%x09%D%x09%s", rev.clone(), "--"])
+    let commits: Vec<Commit> = []
+    for line in out.lines() {
+        let p = line.split("\t")
+        if p.len() < 5 { continue }
+        commits.push(Commit { hash: p[0].clone(), when: p[1].clone(), who: p[2].clone(), refs: p[3].clone(), subject: p[4].clone() })
+    }
+    commits
+}
+
+pub fn git_info(dir: str) -> GitInfo needs { std.sys.Process } {
+    let info = GitInfo {}
+    let status = git(dir, ["status", "--porcelain=v1", "-b"])
+    if status.is_empty() { return info }
+    info.is_repo = true
+    for line in status.lines() {
+        if line.len() < 3 { continue }
+        if line.starts_with("## ") {
+            info.head = owned(line[3..])
+        } else if info.changes.len() < 200 && !line.ends_with(".DS_Store") {
+            info.changes.push(Change { code: owned(line[0..2]), path: owned(line[3..]) })
+        }
+    }
+    let remote = git(dir, ["remote", "-v"])
+    let remotes = remote.lines()
+    if remotes.len() > 0 { info.remote = clip(remotes[0].replace("\t", "  ").replace(" (fetch)", ""), 90) }
+    let refs = git(dir, ["for-each-ref", "--sort=-committerdate", "--count=8", "--format=%(refname:short)%09%(committerdate:relative)", "refs/heads"])
+    for line in refs.lines() {
+        let p = line.split("\t")
+        if p.len() < 2 { continue }
+        info.branches.push(Branch { name: p[0].clone(), when: p[1].clone() })
+    }
+    info.commits = git_log(dir, "HEAD")
+    info
+}
+
+fn diff_doc(title: str, text: str) -> Doc {
+    let lines = text.lines()
+    let out: Vec<str> = []
+    for l in lines {
+        if out.len() >= 6000 {
+            out.push("… diff truncated")
+            break
+        }
+        out.push(clip(l.replace("\t", "    "), 220))
+    }
+    if out.is_empty() { out.push("No textual changes.") }
+    Doc { title: title.clone(), key: title.clone(), lines: out, is_diff: true }
+}
+
+pub fn git_commit(dir: str, hash: str) -> Doc needs { std.sys.Process } {
+    let text = git(dir, ["show", "--stat", "--patch", "--no-ext-diff", "--no-textconv", hash.clone(), "--"])
+    diff_doc("commit $hash", text)
+}
+
+/// Uncommitted changes of one path; an untracked file has no diff, so its contents are shown.
+pub fn git_change(dir: str, path: str) -> Doc needs { std.sys.Process, std.sys.Fs } {
+    let text = git(dir, ["diff", "HEAD", "--no-ext-diff", "--no-textconv", "--", path.clone()])
+    if !text.is_empty() { return diff_doc(path, text) }
+    read_doc(dir, path)
+}
+
+/// How many paths have uncommitted changes, for a directory that is itself a repository.
+pub fn git_changed(dir: str) -> u64 needs { std.sys.Process, std.sys.Fs } {
+    if !path_exists(std.path.join(dir, ".git")) { return 0 }
+    let n: u64 = 0
+    for line in git(dir, ["status", "--porcelain=v1"]).lines() {
+        if !line.ends_with(".DS_Store") { n += 1 }
+    }
+    n
+}

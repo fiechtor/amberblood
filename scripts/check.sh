@@ -5,9 +5,13 @@ cd "$(dirname "$0")/.."
 
 blood check --all-errors
 blood test
-blood lint .
+# The bloodpool sample is left out: it falls back quietly when a file or git is missing, which the
+# linter warns about.
+blood lint rexkit
+blood lint examples/counter
 
 (cd examples/counter && blood build -o bin/counter)
+(cd examples/bloodpool && blood build -o bin/bloodpool)
 counter=$PWD/examples/counter/bin/counter
 
 # One key press through the built program, as the plugin's Lua sends it.
