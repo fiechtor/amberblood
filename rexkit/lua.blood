@@ -743,7 +743,7 @@ fn method_lua(a: Action) -> str {
 
 fn read_lua(sources: Vec<Source>) -> str {
     if sources.len() == 0 { return "" }
-    let about = "Records with an id each, a page at a time. Sources:"
+    let about = "Records with an id each. filter keeps those containing the text; a page is 50 (limit, 200 at most), and `next` in the reply is the offset of the rest. Sources:"
     let args = "source = \"string\", filter = \"string?\", offset = \"integer?\", limit = \"integer?\""
     let seen: Vec<str> = []
     for s in sources {

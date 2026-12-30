@@ -102,8 +102,10 @@ fn describe(spec: Spec, move view: View) -> str {
         if !actions.is_empty() { actions.push(",") }
         actions.push("{\"name\":${quote_json(a.name)},\"description\":${quote_json(a.description)},\"key\":${quote_json(a.key)},\"params\":${std.json.encode(a.params)},\"unavailable\":${quote_json(reason)}}")
     }
-    "{\"view\":${std.json.encode(view)},\"document_lines\":$lines,\"actions\":[$actions],\"sources\":${std.json.encode(spec.sources)}}"
+    "{\"view\":${std.json.encode(view)},\"document_lines\":$lines,\"actions\":[$actions],\"sources\":${std.json.encode(spec.sources)},\"read\":${quote_json(READ_ARGS)}}"
 }
+
+const READ_ARGS: str = "Every source also takes filter (keeps records containing the text, ignoring case), offset, and limit (50 unless given, 200 at most). A reply with `next` has more: pass it as offset."
 
 const PAGE: u64 = 50
 const MAX_PAGE: u64 = 200
@@ -122,7 +124,9 @@ fn page(source: str, rows: Vec<str>, filter: str, offset: u64, limit: u64) -> st
         }
         found += 1
     }
-    "{\"source\":${quote_json(source)},\"total\":$found,\"offset\":$offset,\"rows\":[$out]}"
+    // Says where to go on from, so that a cut list cannot be taken for a whole one.
+    let next = if offset + size < found { ",\"next\":${offset + size}" } else { "" }
+    "{\"source\":${quote_json(source)},\"total\":$found,\"offset\":$offset$next,\"rows\":[$out]}"
 }
 
 fn answer(cmds: Cmds, view: str, result: str) -> str {

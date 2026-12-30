@@ -98,7 +98,7 @@ test "read filters and pages records" {
         {"op":"shutdown"}
         """)
     // "row 1" and "row 10" to "row 19" match.
-    assert out[1] == "{\"ok\":true,\"result\":{\"source\":\"rows\",\"total\":11,\"offset\":1,\"rows\":[{\"id\":\"row 10\"},{\"id\":\"row 11\"}]}}"
+    assert out[1] == "{\"ok\":true,\"result\":{\"source\":\"rows\",\"total\":11,\"offset\":1,\"next\":3,\"rows\":[{\"id\":\"row 10\"},{\"id\":\"row 11\"}]}}"
     assert out[2].contains("unknown source: other")
 }
 

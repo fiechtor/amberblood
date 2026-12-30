@@ -10,7 +10,7 @@ Install [Blood](https://github.com/anomalyco/blood) 0.0.28, the version `workspa
 scripts/check.sh
 ```
 
-That type-checks, tests and lints, builds the example, and runs it through one event and an install and uninstall. CI runs the same script.
+That type-checks, tests and lints, builds the example, and runs it through one action and an install and uninstall. CI runs the same script.
 
 ## Changes
 
