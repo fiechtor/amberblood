@@ -1,0 +1,42 @@
+/// A counter block: state, keys, the mouse and a method that scripts can call.
+namespace counter
+
+struct Counter {
+    n: u64 = 0
+}
+
+fn draw(c: Counter, mut f: rexkit.Frame) {
+    f.print(3, 2, "Count: ${c.n}", rexkit.Style { fg: "#6fc28b", bold: true })
+    f.print(3, 4, "space or click adds · - takes away · r resets", rexkit.Style { dim: true })
+}
+
+fn on(mut c: Counter, move event: rexkit.Event, mut cmds: rexkit.Cmds) {
+    match move event {
+        // Every event starts a new process, so the count comes back from the saved state.
+        .Init { state, .. } => c.n = std.num.parse_u64(state) ?? 0
+        .KeyPress(k) => {
+            if k.key == "space" { c.n += 1 }
+            else if k.key == "-" { c.n = c.n.saturating_sub(1) }
+            else if k.key == "r" { c.n = 0 }
+        }
+        .Click(m) => if m.kind == .Press { c.n += 1 }
+        .Call { name, .. } => {
+            if name == "get" { cmds.reply("{\"count\":${c.n}}") }
+            else { cmds.fail("unknown method: $name") }
+        }
+        _ => {}
+    }
+}
+
+fn save(c: Counter) -> str { "${c.n}" }
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let spec = rexkit.Spec {
+        flavor: "dev.rexkit.counter.pane",
+        plugin: "rexkit_counter",
+        title: "Counter",
+        description: "Counts",
+        methods: [rexkit.Method { name: "get", description: "The count" }],
+    }
+    rexkit.serve(spec, Counter {}, draw, on, save)
+}

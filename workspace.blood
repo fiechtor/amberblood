@@ -1,0 +1,2 @@
+// Lets the examples depend on the library.
+Workspace { members: [".", "examples/counter"] }

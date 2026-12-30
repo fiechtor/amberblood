@@ -1,0 +1,6 @@
+Package {
+    name: "counter"
+    version: "0.1.0"
+    entry: "counter.main"
+    deps: [Dep { name: "rexkit", source: .Path { path: "../.." } }]
+}

@@ -22,6 +22,7 @@ Blood is pre-alpha and changes often, so check its own docs rather than memory: 
 | `src/serve.blood` | The JSON-lines protocol (`handle`) and the command line (`serve`) |
 | `src/lua.blood` | The generated `init.lua` and `block.lua`, and the installer |
 | `src/rexkit_tests.blood` | Tests |
+| `examples/counter/` | A runnable block, as its own package (listed in `workspace.blood`) |
 
 Sources live in `src/` (set by `src:` in `package.blood`) because Blood refuses to load a package with a symlink among its files, and `CLAUDE.md` at the root is a symlink to this file. Keep symlinks out of `src/`.
 
@@ -49,10 +50,11 @@ Do not test in the Rex you work in. Run a second server with its own config, and
 
 ```sh
 T=$(mktemp -d /tmp/rk.XXXXXX); : > $T/init.lua
-./bin/yourblock install $T
+(cd examples/counter && blood build -o bin/counter)
+./examples/counter/bin/counter install $T
 rex server run --listen unix://$T/s --state-dir $T/state --restore=false --config $T/init.lua   # in another terminal
 export REX_SERVER=unix://$T/s; unset REX_BLOCK REX_SESSION
-S=$(rex new test); B=$(rex block new -s $S <flavor>)
+S=$(rex new test); B=$(rex block new -s $S dev.rexkit.counter.pane)
 rex block call -b $B resize '{"columns":120,"rows":28}'
 rex send-key -b $B j
 rex capture -b $B --trim

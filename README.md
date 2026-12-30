@@ -6,37 +6,17 @@ Needs Rex 1.1.0-preview.2 or later and Blood 0.0.28.
 
 ## A block
 
-```blood
-namespace counter
-
-struct Counter { n: u64 = 0 }
-
-fn draw(c: Counter, mut f: rexkit.Frame) {
-    f.print(2, 2, "Count: ${c.n}", rexkit.Style { bold: true })
-}
-
-fn on(mut c: Counter, move e: rexkit.Event, mut cmds: rexkit.Cmds) {
-    match move e {
-        .Init { state, .. } => c.n = std.num.parse_u64(state) ?? 0
-        .KeyPress(k) => if k.key == "space" { c.n += 1 }
-        _ => {}
-    }
-}
-
-fn save(c: Counter) -> str { "${c.n}" }
-
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let spec = rexkit.Spec { flavor: "dev.example.counter.pane", plugin: "counter", title: "Counter", description: "Counts" }
-    rexkit.serve(spec, Counter {}, draw, on, save)
-}
-```
+[`examples/counter/main.blood`](examples/counter/main.blood) is a whole block in under 60 lines: saved state, keys, the mouse and a method.
 
 ```sh
+cd examples/counter
 blood build -o bin/counter
 ./bin/counter install       # writes the plugin and loads it from Rex's init.lua
 rex config reload
-rex block new dev.example.counter.pane
+rex block new dev.rexkit.counter.pane
 ```
+
+For your own block, depend on the library with `Dep { name: "rexkit", source: .Path { path: "..." } }` in a Blood workspace that lists both.
 
 ## How it works
 
