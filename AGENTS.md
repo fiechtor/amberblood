@@ -9,7 +9,7 @@ export PATH="$HOME/.blood/bin:$PATH"   # if `blood` is not found
 blood check --all-errors
 blood test
 blood lint .
-scripts/check.sh      # what CI runs: check, test, lint (not the bloodpool sample), build both examples, try the counter
+scripts/check.sh      # what CI runs: check, test, lint (the library and the counter only), build the examples, try the counter
 ```
 
 Blood is pre-alpha and changes often, so check its own docs rather than memory: `blood guide`, `blood guide list`, `blood map --sig 'std.*'`, `blood show --docs <name>`. Written against Blood 0.0.28 and Rex 1.1.0-preview.4.
@@ -73,6 +73,8 @@ rex block call -b $B resize '{"columns":120,"rows":28}'
 rex send-key -b $B space
 rex capture -b $B --trim
 ```
+
+A server started from your shell inherits its `PATH`, unlike the one you use every day. When a block starts programs, test with a bare environment: `env -i HOME="$HOME" SHELL="$SHELL" PATH=/usr/bin:/bin "$(command -v rex)" server run ...`.
 
 A blank capture right after `block new` usually means nothing has drawn yet: resize and press a key. The server's output says why a plugin did not load. Injected `block.event` mouse coordinates are 0-based, while blocks get 1-based cells.
 

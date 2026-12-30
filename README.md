@@ -30,7 +30,13 @@ This is pre-1.0 and will change when Rex gets a UI system of its own.
 
 ## A block
 
-Your program says what is on screen and performs actions; the generated plugin draws it with Rex's components. [`examples/counter/main.blood`](examples/counter/main.blood) is a whole block. [`examples/bloodpool`](examples/bloodpool/) is a larger one, a browser for your projects folder. [Building a declarative block](docs/declarative-ui.md) says how to design one.
+Your program says what is on screen and performs actions; the generated plugin draws it with Rex's components. [`examples/counter/main.blood`](examples/counter/main.blood) is a whole block. [Building a declarative block](docs/declarative-ui.md) says how to design one.
+
+| Example | What it is |
+| --- | --- |
+| [`examples/counter`](examples/counter/) | The smallest block |
+| [`examples/bloodpool`](examples/bloodpool/) | A browser for your projects folder: lists, tabs, a file tree, Git diffs |
+| [`examples/pi-sessions`](examples/pi-sessions/) | Your pi sessions and subagents: a nested list, a conversation view, opening panes |
 
 ```sh
 cd examples/counter

@@ -1,6 +1,6 @@
 # Building a declarative block
 
-How to write a block that follows rexkit's one rule: **there is no UI without an API.** The [bloodpool sample](../examples/bloodpool/) does everything described here; the [counter](../examples/counter/) is the smallest block that does.
+How to write a block that follows rexkit's one rule: **there is no UI without an API.** The [bloodpool sample](../examples/bloodpool/) does everything described here; [pi sessions](../examples/pi-sessions/) is a second one, with a nested list; the [counter](../examples/counter/) is the smallest block that does.
 
 ## The idea
 
@@ -106,6 +106,22 @@ Your `read` function returns every matching record as a JSON object; the library
 - Use `rexkit.quote_json` for every string you put into JSON.
 - `cmds.fail` with a reason that says what to do instead. An empty success reads as "there is nothing".
 - Mark `optional` honestly: `ui` shows it to callers.
+
+Offer what is on screen as a source of its own, such as `shown` in pi sessions. Otherwise a caller who searched or filtered still gets everything from `read`, and has to repeat your filtering.
+
+## Loading a lot
+
+The program starts afresh for every event, so it cannot keep anything in memory. If reading your data is slow, keep a summary in a file and read again only what changed, as pi sessions does with 300 MB of session files. A method call waits at most 10 seconds.
+
+## Opening a terminal
+
+`cmds.call("session.new_split", ...)` with the flavor `com.superlogical.terminal.shell` opens a pane. In its `options`:
+
+- `cwd` is the folder.
+- `command` is a list, such as `["pi","--session",path]`, not one string. Nothing needs shell quoting.
+- `"interactive": true` reads `.zshrc` and the like. Without it, a program that they put on the `PATH` is not found.
+
+Build the list yourself, from things you found. Never from a command someone passed in.
 
 ## Events
 
