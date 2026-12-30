@@ -1,0 +1,130 @@
+namespace rexkit
+
+/// Mirrors `rex.tui.style{ ... }`. Colors are hex such as `"#6fc28b"`.
+@derive(std.Json)
+pub struct Style {
+    @std.Json(omit_empty: true) pub fg: str = ""
+    @std.Json(omit_empty: true) pub bg: str = ""
+    pub bold: bool = false
+    pub dim: bool = false
+    pub italic: bool = false
+    pub underline: bool = false
+}
+
+@derive(std.Json)
+pub struct Span {
+    pub text: str
+    pub style: Style
+}
+
+/// One `frame:print(x, y, ...)`.
+@derive(std.Json)
+pub struct DrawOp {
+    pub x: u64
+    pub y: u64
+    pub spans: Vec<Span>
+}
+
+/// The cells of the block, 1-based. Printing clips to the frame.
+pub struct Frame {
+    pub width: u64
+    pub height: u64
+    pub ops: Vec<DrawOp> = []
+}
+
+pub fn Frame.new(width: u64, height: u64) -> Frame {
+    Frame { width, height }
+}
+
+/// Removes control characters, so file contents cannot send escape sequences to the terminal.
+pub fn sanitize(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '\t' {
+            out.push_str("    ")
+        } else if c >= 32 && c != 127 {
+            out.push_byte(c)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Cuts `s` to at most `width` cells, ending with `…` when cut.
+pub fn fit(s: str, width: u64) -> str {
+    let clean = sanitize(s)
+    if std.text.str_width(clean) <= width { return clean }
+    if width == 0 { return "" }
+    let end: u64 = 0
+    let used: u64 = 0
+    loop (at: u64 = 0) {
+        if at >= clean.len() { break }
+        let next = at + 1
+        while next < clean.len() && !clean.is_char_boundary(next) {
+            next += 1
+        }
+        let w = std.text.str_width_range(clean, at, next)
+        if used + w + 1 > width { break }
+        used += w
+        end = next
+        continue(next)
+    }
+    let head: view str = clean[0..end]
+    let out = head.to_owned()
+    out.push("…")
+    out
+}
+
+/// `fit`, then pads with spaces to exactly `width` cells.
+pub fn pad(s: str, width: u64) -> str {
+    let out = fit(s, width)
+    let used = std.text.str_width(out)
+    for _ in used..width {
+        out.push(" ")
+    }
+    out
+}
+
+/// Breaks text into lines of at most `width` cells, at spaces where it can.
+pub fn wrap(s: str, width: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    if width == 0 { return lines }
+    let line = ""
+    for word in sanitize(s).split(" ") {
+        let joined = if line.is_empty() { word.clone() } else { "$line $word" }
+        if std.text.str_width(joined) <= width {
+            line = joined.clone()
+        } else {
+            if !line.is_empty() { lines.push(line.clone()) }
+            line = fit(word, width)
+        }
+    }
+    if !line.is_empty() { lines.push(line.clone()) }
+    lines
+}
+
+/// The first row to show so that row `cursor` is visible in `height` rows.
+pub fn scroll_to(cursor: u64, offset: u64, height: u64) -> u64 {
+    if height == 0 || cursor < offset { return cursor }
+    if cursor >= offset + height { return cursor - height + 1 }
+    offset
+}
+
+pub fn Frame.print_spans(mut f: Frame, x: u64, y: u64, move spans: Vec<Span>) {
+    if x == 0 || y == 0 || x > f.width || y > f.height { return }
+    f.ops.push(DrawOp { x, y, spans: move spans })
+}
+
+/// Prints `text` at `(x, y)`, clipped to the right edge.
+pub fn Frame.print(mut f: Frame, x: u64, y: u64, text: str, style: Style) {
+    if x == 0 || x > f.width { return }
+    let room = f.width - x + 1
+    f.print_spans(x, y, [Span { text: fit(text, room), style: style.clone() }])
+}
+
+/// Prints `text` padded to `width` cells, so a background color covers the whole field.
+pub fn Frame.field(mut f: Frame, x: u64, y: u64, width: u64, text: str, style: Style) {
+    if x == 0 || x > f.width { return }
+    let room = std.num.min(width, f.width - x + 1)
+    f.print_spans(x, y, [Span { text: pad(text, room), style: style.clone() }])
+}

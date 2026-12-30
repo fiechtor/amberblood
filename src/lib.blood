@@ -1,0 +1,114 @@
+/// Write Rex blocks in Blood.
+///
+/// Rex stops any program that outlives the Lua callback that started it, so a block's program runs
+/// once per event: it restores your state (`Event.Init`), handles the event, draws, and saves. Keep
+/// everything the block must remember in the string that `save` returns.
+namespace rexkit
+
+/// An argument of a block method, with its Rex type such as `"string"` or `"string?"`.
+pub struct Arg {
+    pub name: str
+    pub kind: str
+}
+
+/// A method that scripts and agents can call with `rex block call`.
+pub struct Method {
+    pub name: str
+    pub description: str
+    pub args: Vec<Arg> = []
+}
+
+pub struct Spec {
+    /// Block type name, such as `"dev.example.notes.pane"`. Rex loads one plugin per prefix.
+    pub flavor: str
+    /// Lua module name, such as `"notes"`.
+    pub plugin: str
+    pub title: str
+    pub description: str
+    pub category: str = "Tools"
+    pub keywords: str = ""
+    pub methods: Vec<Method> = []
+    /// Seconds Rex waits for one event before giving up.
+    pub timeout_s: u64 = 5
+    /// Milliseconds between `Event.Tick`s; `0` never ticks.
+    pub tick_ms: u64 = 0
+}
+
+/// A key press. `key` uses Rex's names: `"a"`, `"enter"`, `"esc"`, `"space"`, `"up"`.
+pub struct Key {
+    pub key: str
+    /// What was typed, such as `"A"` or `"!"`; empty for keys that type nothing.
+    pub text: str
+    pub ctrl: bool
+    pub alt: bool
+    pub shift: bool
+}
+
+@derive(Copy, Eq)
+pub enum MouseKind {
+    Press
+    Release
+    Drag
+    WheelUp
+    WheelDown
+}
+
+/// A mouse event at a 1-based cell.
+pub struct Mouse {
+    pub x: u64
+    pub y: u64
+    pub kind: MouseKind
+}
+
+pub enum Event {
+    /// Always first. `state` is what `save` last returned (empty for a new block), and `options`
+    /// is the JSON the block was opened with.
+    Init { state: str, options: str }
+    KeyPress(Key)
+    Click(Mouse)
+    Paste(str)
+    Focus(bool)
+    Tick(u64)
+    /// A `rex block call`; `args` is a JSON object. Answer with `cmds.reply` or `cmds.fail`.
+    Call { name: str, args: str }
+    /// Rex refused a call queued with `cmds.call`.
+    CallFailed { method: str, error: str }
+}
+
+/// In a call's params: as `session_id`, the session the block is in; as `anchor_id`, the block itself.
+pub const HERE: str = "rexkit.here"
+
+pub struct ServerCall {
+    pub method: str
+    /// JSON object.
+    pub params: str
+}
+
+/// What `on` asks for besides changing state.
+pub struct Cmds {
+    /// Size of the block in cells.
+    pub width: u64 = 80
+    pub height: u64 = 24
+    pub calls: Vec<ServerCall> = []
+    pub result: str = ""
+    pub error: str = ""
+}
+
+/// Has Rex call a server API method after this event (`rex api list` names them).
+pub fn Cmds.call(mut c: Cmds, method: str, params_json: str) {
+    c.calls.push(ServerCall { method: method.clone(), params: params_json.clone() })
+}
+
+/// The JSON result of an `Event.Call`.
+pub fn Cmds.reply(mut c: Cmds, json: str) {
+    c.result = json.clone()
+}
+
+pub fn Cmds.fail(mut c: Cmds, message: str) {
+    c.error = message.clone()
+}
+
+/// A string as a JSON literal, quotes included.
+pub fn quote_json(s: str) -> str {
+    std.json.encode(s)
+}

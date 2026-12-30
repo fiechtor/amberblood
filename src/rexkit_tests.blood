@@ -1,0 +1,81 @@
+namespace rexkit
+
+struct Counter {
+    n: u64 = 0
+}
+
+fn draw_counter(c: Counter, mut f: Frame) {
+    f.print(2, 2, "Count: ${c.n}", Style { bold: true })
+}
+
+fn on_counter(mut c: Counter, move e: Event, mut cmds: Cmds) {
+    match move e {
+        .Init { state, .. } => c.n = std.num.parse_u64(state) ?? 0
+        .KeyPress(k) => if k.key == "+" { c.n += 1 }
+        .Call { name, .. } => {
+            if name == "get" {
+                cmds.reply("{\"count\":${c.n}}")
+                cmds.call("session.list", "{}")
+            } else {
+                cmds.fail("unknown method: $name")
+            }
+        }
+        _ => {}
+    }
+}
+
+fn save_counter(c: Counter) -> str { "${c.n}" }
+
+fn run(input: str) -> Vec<str> {
+    handle(input, Counter {}, draw_counter, on_counter, save_counter).lines().map { l => l.clone() }
+}
+
+test "one batch restores state, handles the event, draws and saves" {
+    let out = run("""
+        {"op":"init","state":{"json":"5"},"size":[40,10]}
+        {"op":"key","event":{"key":"+","text":"+"}}
+        {"op":"draw","width":40,"height":10}
+        {"op":"shutdown"}
+        """)
+    assert out.len() == 4
+    assert out[2].contains("Count: 6")
+    assert out[3] == "{\"ok\":true,\"state\":{\"json\":\"6\"}}"
+}
+
+test "a new block has no state, and methods answer and call" {
+    let out = run("""
+        {"op":"init","state":{}}
+        {"op":"method","name":"get","args":{}}
+        {"op":"method","name":"nope","args":{}}
+        {"op":"shutdown"}
+        """)
+    assert out[1] == "{\"ok\":true,\"result\":{\"count\":0}}"
+    assert out[2].contains("unknown method: nope") && out[2].starts_with("{\"ok\":false")
+    assert out[3].contains("\"calls\":[{\"method\":\"session.list\",\"params\":{}}]")
+}
+
+test "text is clipped to the frame and stripped of control characters" {
+    assert fit("hello world", 8) == "hello w…"
+    assert sanitize("a\u{1b}[31mb\tc") == "a[31mb    c"
+    assert pad("ab", 4) == "ab  "
+    assert wrap("one two three", 7) == ["one two", "three"]
+    assert scroll_to(12, 0, 10) == 3
+    assert scroll_to(1, 5, 10) == 1
+}
+
+test "the generated plugin has no placeholders left and escapes strings" {
+    let spec = Spec { flavor: "dev.t.x.pane", plugin: "x", title: "X \"quoted\"", description: "d", tick_ms: 250, methods: [Method { name: "go", description: "Go", args: [Arg { name: "to", kind: "string?" }] }] }
+    let block = block_lua(spec, "/bin/x")
+    let init = init_lua(spec, "/bin/x")
+    for left in ["@FLAVOR@", "@TITLE@", "@METHODS@", "@MS@", "@START@", "@BINARY@"] {
+        assert !block.contains(left) && !init.contains(left)
+    }
+    assert block.contains("title = \"X \\\"quoted\\\"\"")
+    assert block.contains("args = { to = \"string?\" }")
+    assert block.contains("block:every(250 / 1000")
+}
+
+test "init.lua loads a plugin once and keeps what was there" {
+    assert with_plugin("rex.bind(\"a\", \"b\")", "x") == .Some("rex.bind(\"a\", \"b\")\nrequire(\"x\").setup()\n")
+    assert with_plugin("require(\"x\").setup()\n", "x") == .None
+}

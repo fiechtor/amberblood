@@ -1,0 +1,182 @@
+namespace rexkit
+
+fn text_of(v: std.json.Value, key: str) -> str {
+    let found = v.get_view(key)
+    if found is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+fn num_of(v: std.json.Value, key: str) -> u64 {
+    let found = v.get_view(key)
+    if found is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+}
+
+fn flag_of(v: std.json.Value, key: str) -> bool {
+    let found = v.get_view(key)
+    if found is .Some(x) { x.as_bool() ?? false } else { false }
+}
+
+fn json_of(v: std.json.Value, key: str) -> str {
+    let found = v.get_view(key)
+    if found is .Some(x) { x.encode() } else { "" }
+}
+
+/// Rex hands `rex.tui` names such as `ctrl+a`; the Lua sends the modifiers apart already.
+fn key_of(v: std.json.Value) -> Key {
+    let found = v.get_view("event")
+    if found is .Some(e) {
+        Key { key: text_of(e, "key"), text: text_of(e, "text"), ctrl: flag_of(e, "ctrl"), alt: flag_of(e, "alt"), shift: flag_of(e, "shift") }
+    } else {
+        Key { key: "", text: "", ctrl: false, alt: false, shift: false }
+    }
+}
+
+fn mouse_of(v: std.json.Value) -> Option<Mouse> {
+    let found = v.get_view("event")
+    let .Some(e) = found else { return .None }
+    let kind: MouseKind = match text_of(e, "kind") {
+        "down" => .Press
+        "up" => .Release
+        "drag" => .Drag
+        "scrollup" => .WheelUp
+        "scrolldown" => .WheelDown
+        _ => return .None
+    }
+    .Some(Mouse { x: num_of(e, "x"), y: num_of(e, "y"), kind })
+}
+
+/// The event of one request line, or `.None` for `draw`, `shutdown` and unknown operations.
+pub fn event_of(op: str, v: std.json.Value) -> Option<Event> {
+    match op {
+        "init" => {
+            // Rex gives a new block an empty table, so only a wrapped string counts as state.
+            let found = v.get_view("state")
+            let state = if found is .Some(s) { text_of(s, "json") } else { "" }
+            .Some(.Init { state, options: json_of(v, "options") })
+        }
+        "key" => .Some(.KeyPress(key_of(v)))
+        "mouse" => {
+            let m = mouse_of(v)
+            if m is .Some(mouse) { .Some(.Click(Mouse { x: mouse.x, y: mouse.y, kind: mouse.kind })) } else { .None }
+        }
+        "paste" => .Some(.Paste(text_of(v, "text")))
+        "focus" => .Some(.Focus(flag_of(v, "focused")))
+        "tick" => .Some(.Tick(num_of(v, "elapsed_ms")))
+        "method" => .Some(.Call { name: text_of(v, "name"), args: json_of(v, "args") })
+        "call_failed" => .Some(.CallFailed { method: text_of(v, "method"), error: text_of(v, "error") })
+        _ => .None
+    }
+}
+
+fn reply_line(ops: str, state: str, cmds: Cmds, with_calls: bool) -> str {
+    let out = if cmds.error.is_empty() { "{\"ok\":true" } else { "{\"ok\":false,\"error\":${quote_json(cmds.error)}" }
+    if !ops.is_empty() { out.push(",\"ops\":$ops") }
+    if !state.is_empty() { out.push(",\"state\":{\"json\":${quote_json(state)}}") }
+    if !cmds.result.is_empty() { out.push(",\"result\":${cmds.result}") }
+    if with_calls && cmds.calls.len() > 0 {
+        out.push(",\"calls\":[")
+        for i in 0..cmds.calls.len() {
+            if i > 0 { out.push(",") }
+            out.push("{\"method\":${quote_json(cmds.calls[i].method)},\"params\":${cmds.calls[i].params}}")
+        }
+        out.push("]")
+    }
+    out.push("}")
+    out
+}
+
+/// Answers one batch of request lines, one reply line per request. This is the whole protocol,
+/// with no I/O, so a block can be tested by handing it lines.
+pub fn handle<S>(
+    input: str,
+    move state: S,
+    draw: (S, mut Frame) -> (),
+    on: (mut S, move Event, mut Cmds) -> (),
+    save: S -> str,
+) -> str {
+    let s = move state
+    let cmds = Cmds {}
+    let out = ""
+    for line in input.lines() {
+        if line.trim().is_empty() { continue }
+        let v = try {
+            std.json.Value.parse(line)?
+        } catch {
+            std.json.Bad { .. } => {
+                out.push("{\"ok\":false,\"error\":\"invalid request\"}\n")
+                continue
+            }
+        }
+        let op = text_of(v, "op")
+        if op == "init" {
+            let size = v.get_view("size")
+            if size is .Some(sz) {
+                let w = sz.at_view(0)
+                let h = sz.at_view(1)
+                if w is .Some(x) { cmds.width = x.as_u64() ?? 80 }
+                if h is .Some(x) { cmds.height = x.as_u64() ?? 24 }
+            }
+        }
+        if op == "draw" {
+            let frame = Frame.new(num_of(v, "width"), num_of(v, "height"))
+            draw(s, mut frame)
+            out.push(reply_line(std.json.encode(frame.ops), "", Cmds {}, false))
+        } else if op == "shutdown" {
+            let done = Cmds { calls: cmds.calls.clone() }
+            out.push(reply_line("", save(s), done, true))
+        } else {
+            cmds.result = ""
+            cmds.error = ""
+            let event = event_of(op, v)
+            if event is .Some(_) {
+                let owned = event_of(op, v)
+                if move owned is .Some(e) { on(mut s, move e, mut cmds) }
+            }
+            out.push(reply_line("", "", cmds, false))
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// The command line of a block program.
+///
+/// - no arguments: handle one event from stdin, as the plugin's Lua asks
+/// - `install [DIR]`: write the plugin into Rex's configuration and load it from `init.lua`
+/// - `lua`: print the generated `block.lua`
+///
+/// Returns the process exit code.
+pub fn serve<S>(
+    spec: Spec,
+    move state: S,
+    draw: (S, mut Frame) -> (),
+    on: (mut S, move Event, mut Cmds) -> (),
+    save: S -> str,
+) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let args = std.os.args()
+    try {
+        if args.len() == 0 {
+            let input = std.sys.Stdio.read_all_bytes(16_000_000)?.to_str()?
+            let out = handle(input, move state, draw, on, save)
+            std.sys.Stdio.write_out(out)?
+        } else if args[0] == "install" {
+            let dir = if args.len() > 1 { args[1].clone() } else { config_dir() }
+            let at = install(spec, dir)?
+            std.sys.Stdio.write_out("Installed in $at\nNow run: rex config reload && rex block new ${spec.flavor}\n")?
+        } else if args[0] == "lua" {
+            std.sys.Stdio.write_out(block_lua(spec, std.sys.Process.self_path()?))?
+        } else {
+            std.sys.Stdio.eprintln("usage: [install [DIR] | lua]")
+            return 2
+        }
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            return 1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("input is not UTF-8")
+            return 1
+        }
+    }
+    0
+}

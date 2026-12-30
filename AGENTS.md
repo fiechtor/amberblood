@@ -1,0 +1,67 @@
+# rexkit-blood
+
+A Blood library (package name `rexkit`, one flat `namespace rexkit`) for writing Rex terminal blocks. It ports the core of the `rexkit-block` crate from [RexKit](https://github.com/ZBGC/rexkit). Keep the MIT notice in `LICENSE`.
+
+## Commands
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"   # if `blood` is not found
+blood check --all-errors
+blood test
+blood lint
+```
+
+Blood is pre-alpha and changes often, so check its own docs rather than memory: `blood guide`, `blood guide list`, `blood map --sig 'std.*'`, `blood show --docs <name>`. Written against Blood 0.0.28 and Rex 1.1.0-preview.4.
+
+## Layout
+
+| File | Holds |
+| --- | --- |
+| `src/lib.blood` | Public types: `Spec`, `Method`, `Event`, `Key`, `Mouse`, `Cmds` |
+| `src/frame.blood` | `Frame`, `Style`, `DrawOp`, and text helpers that measure in terminal cells |
+| `src/serve.blood` | The JSON-lines protocol (`handle`) and the command line (`serve`) |
+| `src/lua.blood` | The generated `init.lua` and `block.lua`, and the installer |
+| `src/rexkit_tests.blood` | Tests |
+
+Sources live in `src/` (set by `src:` in `package.blood`) because Blood refuses to load a package with a symlink among its files, and `CLAUDE.md` at the root is a symlink to this file. Keep symlinks out of `src/`.
+
+## The model
+
+Rex stops any program that outlives the Lua callback that started it. So a block's program runs once per event: Lua sends `init` (saved state and size), at most one event, `draw` and `shutdown`, and reads one reply line for each.
+
+- Nothing survives in memory. State is the string `save` returns, or a file the block writes.
+- `handle` does no I/O, so test protocol behavior by giving it request lines.
+- `serve` accepts closures that use effects (files, processes) without naming them in its signature.
+- State crosses Lua wrapped as `{"json": "..."}`, because Lua cannot tell `[]` from `{}`.
+
+## Rules
+
+- `block.lua` and `init.lua` are string templates with `@NAME@` placeholders. Replace `@METHODS@` last, and add new placeholders to the leftover test.
+- Every string put into Lua goes through `quote_lua`, and into JSON through `quote_json`.
+- Text on screen goes through `fit`, `pad` or `wrap`, which strip control characters. File contents must not be able to send escape sequences.
+- `install` edits the user's Rex `init.lua`. It may only append, and must leave a file it cannot read as it is.
+- A change to the protocol needs both sides: `src/serve.blood` and the Lua in `src/lua.blood`.
+- Rex limits: a method call waits at most 10 seconds, and plugins get only the system `PATH`.
+
+## Testing against Rex
+
+Do not test in the Rex you work in. Run a second server with its own config, and keep the socket path under 100 bytes.
+
+```sh
+T=$(mktemp -d /tmp/rk.XXXXXX); : > $T/init.lua
+./bin/yourblock install $T
+rex server run --listen unix://$T/s --state-dir $T/state --restore=false --config $T/init.lua   # in another terminal
+export REX_SERVER=unix://$T/s; unset REX_BLOCK REX_SESSION
+S=$(rex new test); B=$(rex block new -s $S <flavor>)
+rex block call -b $B resize '{"columns":120,"rows":28}'
+rex send-key -b $B j
+rex capture -b $B --trim
+```
+
+A blank capture right after `block new` usually means nothing has drawn yet: resize and press a key. The server's output says why a plugin did not load. Injected `block.event` mouse coordinates are 0-based, while blocks get 1-based cells.
+
+## Gaps
+
+- Not ported: agent status, messages between blocks, background tasks, widgets, canvases, the server API crates.
+- The Lua does not forward mouse release or drag, so `MouseKind.Release` and `Drag` never reach a block.
+- Ticks, paste and focus events are generated but have not been tried against a running Rex.
