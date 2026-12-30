@@ -10,69 +10,133 @@ fn num_of(v: std.json.Value, key: str) -> u64 {
     if found is .Some(x) { x.as_u64() ?? 0 } else { 0 }
 }
 
-fn flag_of(v: std.json.Value, key: str) -> bool {
-    let found = v.get_view(key)
-    if found is .Some(x) { x.as_bool() ?? false } else { false }
-}
-
 fn json_of(v: std.json.Value, key: str) -> str {
     let found = v.get_view(key)
     if found is .Some(x) { x.encode() } else { "" }
 }
 
-/// Rex hands `rex.tui` names such as `ctrl+a`; the Lua sends the modifiers apart already.
-fn key_of(v: std.json.Value) -> Key {
-    let found = v.get_view("event")
-    if found is .Some(e) {
-        Key { key: text_of(e, "key"), text: text_of(e, "text"), ctrl: flag_of(e, "ctrl"), alt: flag_of(e, "alt"), shift: flag_of(e, "shift") }
-    } else {
-        Key { key: "", text: "", ctrl: false, alt: false, shift: false }
+fn args_of(json: str) -> Args {
+    let text = if json.is_empty() { "{}" } else { json.clone() }
+    try {
+        Args { json: std.json.Value.parse(text)? }
+    } catch {
+        std.json.Bad { .. } => Args { json: std.json.Value.Null }
     }
 }
 
-fn mouse_of(v: std.json.Value) -> Option<Mouse> {
-    let found = v.get_view("event")
-    let .Some(e) = found else { return .None }
-    let kind: MouseKind = match text_of(e, "kind") {
-        "down" => .Press
-        "up" => .Release
-        "drag" => .Drag
-        "scrollup" => .WheelUp
-        "scrolldown" => .WheelDown
-        _ => return .None
-    }
-    .Some(Mouse { x: num_of(e, "x"), y: num_of(e, "y"), kind })
-}
-
-/// The event of one request line, or `.None` for `draw`, `shutdown` and unknown operations.
-pub fn event_of(op: str, v: std.json.Value) -> Option<Event> {
-    match op {
-        "init" => {
-            // Rex gives a new block an empty table, so only a wrapped string counts as state.
-            let found = v.get_view("state")
-            let state = if found is .Some(s) { text_of(s, "json") } else { "" }
-            .Some(.Init { state, options: json_of(v, "options") })
+/// Removes control characters from every string in encoded JSON, so that file contents shown in a
+/// block cannot send escape sequences to the terminal.
+pub fn scrub(json: str) -> str {
+    let out = std.bytes.Bytes.new()
+    loop (at: u64 = 0) {
+        if at >= json.len() { break }
+        let c = json.byte(at)
+        if c == '\\' && at + 1 < json.len() {
+            let next = json.byte(at + 1)
+            if next == 't' {
+                out.push_str("    ")
+            } else if next == 'u' && at + 5 < json.len() {
+                // `\u00XY`: the controls below space, DEL and the C1 range.
+                let high = json.byte(at + 4)
+                let control = json.byte(at + 2) == '0' && json.byte(at + 3) == '0' && (high == '0' || high == '1' || high == '8' || high == '9' || (high == '7' && (json.byte(at + 5) == 'f' || json.byte(at + 5) == 'F')))
+                if !control {
+                    for i in at..at + 6 {
+                        out.push_byte(json.byte(i))
+                    }
+                }
+                continue(at + 6)
+            } else if next == '"' || next == '\\' || next == '/' || next == 'n' {
+                out.push_byte(c)
+                out.push_byte(next)
+            }
+            continue(at + 2)
         }
-        "key" => .Some(.KeyPress(key_of(v)))
-        "mouse" => {
-            let m = mouse_of(v)
-            if m is .Some(mouse) { .Some(.Click(Mouse { x: mouse.x, y: mouse.y, kind: mouse.kind })) } else { .None }
-        }
-        "paste" => .Some(.Paste(text_of(v, "text")))
-        "focus" => .Some(.Focus(flag_of(v, "focused")))
-        "tick" => .Some(.Tick(num_of(v, "elapsed_ms")))
-        "method" => .Some(.Call { name: text_of(v, "name"), args: json_of(v, "args") })
-        "call_failed" => .Some(.CallFailed { method: text_of(v, "method"), error: text_of(v, "error") })
-        _ => .None
+        let c1 = c == 0xc2 && at + 1 < json.len() && json.byte(at + 1) < 0xa0
+        if c1 { continue(at + 2) }
+        if c != 127 { out.push_byte(c) }
+        continue(at + 1)
     }
+    out.to_str() ?? "{}"
 }
 
-fn reply_line(ops: str, state: str, cmds: Cmds, with_calls: bool) -> str {
+fn choices_for(view: View, action: str, p: Param) -> Vec<str> {
+    for c in view.choices {
+        if c.action == action && c.param == p.name { return c.values.clone() }
+    }
+    p.choices.clone()
+}
+
+/// Why `name` cannot run with these arguments, or `""`.
+fn refusal(spec: Spec, name: str, args: Args) -> str {
+    for a in spec.actions {
+        if a.name != name { continue }
+        for p in a.params {
+            if !args.has(p.name) {
+                if !p.optional { return "missing argument: ${p.name}" }
+            } else if p.choices.len() > 0 && !p.choices.contains(args.str(p.name)) {
+                let allowed = ""
+                for c in p.choices {
+                    if !allowed.is_empty() { allowed.push(", ") }
+                    allowed.push(c)
+                }
+                return "${p.name} must be one of: $allowed"
+            }
+        }
+        return ""
+    }
+    "unknown action: $name"
+}
+
+const UI_LINES: u64 = 40
+
+/// The answer of the `ui` method: the view, with long documents cut, and what can be done.
+fn describe(spec: Spec, move view: View) -> str {
+    let lines = view.document.lines.len()
+    if lines > UI_LINES { view.document.lines.truncate(UI_LINES) }
+    let actions = ""
+    for a in spec.actions {
+        let reason = ""
+        for u in view.unavailable {
+            if u.action == a.name { reason = u.reason.clone() }
+        }
+        if !actions.is_empty() { actions.push(",") }
+        actions.push("{\"name\":${quote_json(a.name)},\"description\":${quote_json(a.description)},\"key\":${quote_json(a.key)},\"params\":${std.json.encode(a.params)},\"unavailable\":${quote_json(reason)}}")
+    }
+    "{\"view\":${std.json.encode(view)},\"document_lines\":$lines,\"actions\":[$actions],\"sources\":${std.json.encode(spec.sources)}}"
+}
+
+const PAGE: u64 = 50
+const MAX_PAGE: u64 = 200
+
+/// One page of the records that match `filter`.
+fn page(source: str, rows: Vec<str>, filter: str, offset: u64, limit: u64) -> str {
+    let want = filter.lower()
+    let size = if limit == 0 { PAGE } else { std.num.min(limit, MAX_PAGE) }
+    let found: u64 = 0
+    let out = ""
+    for row in rows {
+        if !want.is_empty() && !row.lower().contains(want) { continue }
+        if found >= offset && found < offset + size {
+            if !out.is_empty() { out.push(",") }
+            out.push(row)
+        }
+        found += 1
+    }
+    "{\"source\":${quote_json(source)},\"total\":$found,\"offset\":$offset,\"rows\":[$out]}"
+}
+
+fn answer(cmds: Cmds, view: str, result: str) -> str {
     let out = if cmds.error.is_empty() { "{\"ok\":true" } else { "{\"ok\":false,\"error\":${quote_json(cmds.error)}" }
-    if !ops.is_empty() { out.push(",\"ops\":$ops") }
-    if !state.is_empty() { out.push(",\"state\":{\"json\":${quote_json(state)}}") }
-    if !cmds.result.is_empty() { out.push(",\"result\":${cmds.result}") }
-    if with_calls && cmds.calls.len() > 0 {
+    if !view.is_empty() { out.push(",\"view\":$view") }
+    if !result.is_empty() { out.push(",\"result\":$result") }
+    out.push("}")
+    out
+}
+
+/// The last reply: the state to save and the calls Rex should make.
+fn farewell(state: str, cmds: Cmds) -> str {
+    let out = "{\"ok\":true,\"state\":{\"json\":${quote_json(state)}}"
+    if cmds.calls.len() > 0 {
         out.push(",\"calls\":[")
         for i in 0..cmds.calls.len() {
             if i > 0 { out.push(",") }
@@ -86,15 +150,23 @@ fn reply_line(ops: str, state: str, cmds: Cmds, with_calls: bool) -> str {
 
 /// Answers one batch of request lines, one reply line per request. This is the whole protocol,
 /// with no I/O, so a block can be tested by handing it lines.
+///
+/// - `load(state, saved, options)` restores what `save` returned (empty for a new block).
+/// - `view(state)` says what is on screen.
+/// - `act(state, name, args, cmds)` performs an action.
+/// - `read(state, source, args)` lists the records of a source, each a JSON object with an `id`.
 pub fn handle<S>(
+    spec: Spec,
     input: str,
     move state: S,
-    draw: (S, mut Frame) -> (),
-    on: (mut S, move Event, mut Cmds) -> (),
+    load: (mut S, move str, move str) -> (),
+    view: S -> View,
+    act: (mut S, move str, move Args, mut Cmds) -> (),
+    read: (S, str, Args) -> Vec<str>,
     save: S -> str,
 ) -> str {
     let s = move state
-    let cmds = Cmds {}
+    let calls: Vec<ServerCall> = []
     let out = ""
     for line in input.lines() {
         if line.trim().is_empty() { continue }
@@ -106,34 +178,55 @@ pub fn handle<S>(
                 continue
             }
         }
-        let op = text_of(v, "op")
-        if op == "init" {
-            let size = v.get_view("size")
-            if size is .Some(sz) {
-                let w = sz.at_view(0)
-                let h = sz.at_view(1)
-                if w is .Some(x) { cmds.width = x.as_u64() ?? 80 }
-                if h is .Some(x) { cmds.height = x.as_u64() ?? 24 }
+        let cmds = Cmds {}
+        let reply = match text_of(v, "op") {
+            "init" => {
+                // Rex gives a new block an empty table, so only a wrapped string counts as state.
+                let found = v.get_view("state")
+                let saved = if found is .Some(x) { text_of(x, "json") } else { "" }
+                let options = json_of(v, "options")
+                load(mut s, move saved, move options)
+                answer(cmds, "", "")
+            }
+            "view" => answer(cmds, scrub(std.json.encode(view(s))), "")
+            "action" => {
+                let name = text_of(v, "name")
+                let args = args_of(json_of(v, "args"))
+                let why = refusal(spec, name, args)
+                // A method call has not seen the screen, so it is checked against it here. Keys and
+                // clicks are checked by the plugin against the view it shows.
+                if why.is_empty() && text_of(v, "via") == "method" {
+                    let now = view(s)
+                    for u in now.unavailable {
+                        if u.action == name { why = u.reason.clone() }
+                    }
+                }
+                if why.is_empty() { act(mut s, move name, move args, mut cmds) } else { cmds.fail(why) }
+                for c in cmds.calls {
+                    calls.push(ServerCall { method: c.method.clone(), params: c.params.clone() })
+                }
+                let result = scrub(cmds.result)
+                answer(cmds, "", result)
+            }
+            "ui" => answer(cmds, "", scrub(describe(spec, view(s))))
+            "read" => {
+                let args = args_of(json_of(v, "args"))
+                let source = args.str("source")
+                if !(spec.sources.any { x => x.name == source }) {
+                    cmds.fail("unknown source: $source")
+                    answer(cmds, "", "")
+                } else {
+                    let rows = read(s, source, args)
+                    answer(cmds, "", scrub(page(source, rows, args.str("filter"), args.int("offset"), args.int("limit"))))
+                }
+            }
+            "shutdown" => farewell(save(s), Cmds { calls: calls.clone() })
+            _ => {
+                cmds.fail("unknown request")
+                answer(cmds, "", "")
             }
         }
-        if op == "draw" {
-            let frame = Frame.new(num_of(v, "width"), num_of(v, "height"))
-            draw(s, mut frame)
-            out.push(reply_line(std.json.encode(frame.ops), "", Cmds {}, false))
-        } else if op == "shutdown" {
-            let done = Cmds { calls: cmds.calls.clone() }
-            out.push(reply_line("", save(s), done, true))
-        } else {
-            cmds.result = ""
-            cmds.error = ""
-            let event = event_of(op, v)
-            if event is .Some(_) {
-                let owned = event_of(op, v)
-                if move owned is .Some(e) { on(mut s, move e, mut cmds) }
-            }
-            out.push(reply_line("", "", cmds, false))
-        }
-        out.push("\n")
+        out.push("$reply\n")
     }
     out
 }
@@ -145,19 +238,26 @@ pub fn handle<S>(
 /// - `uninstall [DIR]`: take that back
 /// - `lua`: print the generated `block.lua`
 ///
-/// Returns the process exit code.
+/// Returns the process exit code. See `handle` for the functions.
 pub fn serve<S>(
     spec: Spec,
     move state: S,
-    draw: (S, mut Frame) -> (),
-    on: (mut S, move Event, mut Cmds) -> (),
+    load: (mut S, move str, move str) -> (),
+    view: S -> View,
+    act: (mut S, move str, move Args, mut Cmds) -> (),
+    read: (S, str, Args) -> Vec<str>,
     save: S -> str,
 ) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let args = std.os.args()
+    let wrong = check_spec(spec)
+    if !wrong.is_empty() {
+        std.sys.Stdio.eprintln("block spec: $wrong")
+        return 2
+    }
     try {
         if args.len() == 0 {
             let input = std.sys.Stdio.read_all_bytes(16_000_000)?.to_str()?
-            let out = handle(input, move state, draw, on, save)
+            let out = handle(spec, input, move state, load, view, act, read, save)
             std.sys.Stdio.write_out(out)?
         } else if args[0] == "install" {
             let dir = if args.len() > 1 { args[1].clone() } else { config_dir() }

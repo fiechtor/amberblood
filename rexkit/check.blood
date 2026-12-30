@@ -1,0 +1,40 @@
+namespace rexkit
+
+/// The library's methods and those Rex gives every block.
+const RESERVED: str = " ui read blob_read clear clipboard_read format input modes process program_status pwd reset resize set_theme size snapshot title write bell "
+
+fn is_name(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= 'a' && c <= 'z') || c == '_' || (i > 0 && c >= '0' && c <= '9')) { return false }
+    }
+    true
+}
+
+/// What is wrong with a spec, or `""`.
+pub fn check_spec(spec: Spec) -> str {
+    let names: Vec<str> = []
+    let keys: Vec<str> = []
+    for a in spec.actions {
+        if !is_name(a.name) { return "action name \"${a.name}\" must be lowercase letters, digits and _" }
+        if RESERVED.contains(" ${a.name} ") { return "action name \"${a.name}\" is taken by the library or Rex" }
+        if names.contains(a.name) { return "two actions are named \"${a.name}\"" }
+        names.push(a.name.clone())
+        if a.title.is_empty() || a.description.is_empty() { return "action \"${a.name}\" needs a title and a description" }
+        if !a.key.is_empty() {
+            if keys.contains(a.key) { return "two actions have the key \"${a.key}\"" }
+            keys.push(a.key.clone())
+        }
+        for p in a.params {
+            if !is_name(p.name) { return "argument \"${p.name}\" of \"${a.name}\" must be lowercase letters, digits and _" }
+            if p.kind != "string" && p.kind != "integer" && p.kind != "boolean" { return "argument \"${p.name}\" of \"${a.name}\" has an unknown kind" }
+        }
+    }
+    for s in spec.sources {
+        for p in s.params {
+            if p.name == "source" || p.name == "filter" || p.name == "offset" || p.name == "limit" { return "source \"${s.name}\" redeclares \"${p.name}\"" }
+        }
+    }
+    ""
+}

@@ -1,21 +1,48 @@
-/// Write Rex blocks in Blood.
+/// Write Rex blocks in Blood, with an API for everything a block can do.
 ///
-/// Rex stops any program that outlives the Lua callback that started it, so a block's program runs
-/// once per event: it restores your state (`Event.Init`), handles the event, draws, and saves. Keep
-/// everything the block must remember in the string that `save` returns.
+/// Your program is the model: `view` says what is on screen and `act` performs a named action. A
+/// generated Lua plugin draws the view with Rex's own components and turns keys and clicks into
+/// those actions. Each action is also a Rex method, so nothing can be operated by hand only.
+///
+/// Rex stops any program that outlives the Lua callback that started it, so the program runs once per
+/// event: `load` restores your state, then comes at most one action or query, then `view` and `save`.
 namespace rexkit
 
-/// An argument of a block method, with its Rex type such as `"string"` or `"string?"`.
-pub struct Arg {
+/// An argument of an action.
+@derive(std.Json)
+pub struct Param {
     pub name: str
-    pub kind: str
+    /// `"string"`, `"integer"` or `"boolean"`.
+    pub kind: str = "string"
+    pub optional: bool = false
+    /// The only values allowed. A key press offers them in a choice list.
+    pub choices: Vec<str> = []
+    /// Ask for it on a key press even though it is optional.
+    pub ask: bool = false
+    /// Title of the text prompt or choice list.
+    pub prompt: str = ""
 }
 
-/// A method that scripts and agents can call with `rex block call`.
-pub struct Method {
+/// Something the block can do. This is the only way to bind a key or a click.
+@derive(std.Json)
+pub struct Action {
+    /// Also the name of the Rex method, such as `pin`.
+    pub name: str
+    /// Short label for key hints and the command palette.
+    pub title: str
+    pub description: str
+    /// Such as `"p"` or `"ctrl+r"`. Empty for no key.
+    pub key: str = ""
+    pub params: Vec<Param> = []
+}
+
+/// Data that the `read` method can return.
+@derive(std.Json)
+pub struct Source {
     pub name: str
     pub description: str
-    pub args: Vec<Arg> = []
+    /// Extra arguments of `read` for this source.
+    pub params: Vec<Param> = []
 }
 
 pub struct Spec {
@@ -27,52 +54,35 @@ pub struct Spec {
     pub description: str
     pub category: str = "Tools"
     pub keywords: str = ""
-    pub methods: Vec<Method> = []
+    pub actions: Vec<Action> = []
+    pub sources: Vec<Source> = []
     /// Seconds Rex waits for one event before giving up.
     pub timeout_s: u64 = 5
-    /// Milliseconds between `Event.Tick`s; `0` never ticks.
-    pub tick_ms: u64 = 0
 }
 
-/// A key press. `key` uses Rex's names: `"a"`, `"enter"`, `"esc"`, `"space"`, `"up"`.
-pub struct Key {
-    pub key: str
-    /// What was typed, such as `"A"` or `"!"`; empty for keys that type nothing.
-    pub text: str
-    pub ctrl: bool
-    pub alt: bool
-    pub shift: bool
+/// The arguments of an action or a `read`.
+pub struct Args {
+    pub json: std.json.Value
 }
 
-@derive(Copy, Eq)
-pub enum MouseKind {
-    Press
-    Release
-    Drag
-    WheelUp
-    WheelDown
+pub fn Args.has(a: Args, name: str) -> bool {
+    a.json.get_view(name) is .Some(_)
 }
 
-/// A mouse event at a 1-based cell.
-pub struct Mouse {
-    pub x: u64
-    pub y: u64
-    pub kind: MouseKind
+/// The argument as text, or `""`.
+pub fn Args.str(a: Args, name: str) -> str {
+    let found = a.json.get_view(name)
+    if found is .Some(x) { x.as_str() ?? "" } else { "" }
 }
 
-pub enum Event {
-    /// Always first. `state` is what `save` last returned (empty for a new block), and `options`
-    /// is the JSON the block was opened with.
-    Init { state: str, options: str }
-    KeyPress(Key)
-    Click(Mouse)
-    Paste(str)
-    Focus(bool)
-    Tick(u64)
-    /// A `rex block call`; `args` is a JSON object. Answer with `cmds.reply` or `cmds.fail`.
-    Call { name: str, args: str }
-    /// Rex refused a call queued with `cmds.call`.
-    CallFailed { method: str, error: str }
+pub fn Args.int(a: Args, name: str) -> u64 {
+    let found = a.json.get_view(name)
+    if found is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+}
+
+pub fn Args.flag(a: Args, name: str) -> bool {
+    let found = a.json.get_view(name)
+    if found is .Some(x) { x.as_bool() ?? false } else { false }
 }
 
 /// In a call's params: as `session_id`, the session the block is in; as `anchor_id`, the block itself.
@@ -84,11 +94,8 @@ pub struct ServerCall {
     pub params: str
 }
 
-/// What `on` asks for besides changing state.
+/// What an action asks for besides changing state.
 pub struct Cmds {
-    /// Size of the block in cells.
-    pub width: u64 = 80
-    pub height: u64 = 24
     pub calls: Vec<ServerCall> = []
     pub result: str = ""
     pub error: str = ""
@@ -99,11 +106,12 @@ pub fn Cmds.call(mut c: Cmds, method: str, params_json: str) {
     c.calls.push(ServerCall { method: method.clone(), params: params_json.clone() })
 }
 
-/// The JSON result of an `Event.Call`.
+/// The JSON result of an action. Without one, a method answers `{"ok":true}`.
 pub fn Cmds.reply(mut c: Cmds, json: str) {
     c.result = json.clone()
 }
 
+/// Refuses the action, with the reason.
 pub fn Cmds.fail(mut c: Cmds, message: str) {
     c.error = message.clone()
 }

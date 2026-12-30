@@ -4,75 +4,135 @@ struct Counter {
     n: u64 = 0
 }
 
-fn draw_counter(c: Counter, mut f: Frame) {
-    f.print(2, 2, "Count: ${c.n}", Style { bold: true })
+fn t_load(mut c: Counter, move saved: str, move options: str) { c.n = std.num.parse_u64(saved) ?? 0 }
+
+fn t_view(c: Counter) -> View {
+    let off: Vec<Unavailable> = []
+    if c.n == 0 { off.push(Unavailable { action: "take", reason: "nothing to take" }) }
+    View { title: "Count ${c.n}", unavailable: off }
 }
 
-fn on_counter(mut c: Counter, move e: Event, mut cmds: Cmds) {
-    match move e {
-        .Init { state, .. } => c.n = std.num.parse_u64(state) ?? 0
-        .KeyPress(k) => if k.key == "+" { c.n += 1 }
-        .Call { name, .. } => {
-            if name == "get" {
-                cmds.reply("{\"count\":${c.n}}")
-                cmds.call("session.list", "{}")
-            } else {
-                cmds.fail("unknown method: $name")
-            }
-        }
-        _ => {}
+fn t_act(mut c: Counter, move name: str, move args: Args, mut cmds: Cmds) {
+    if name == "add" {
+        c.n += if args.has("by") { args.int("by") } else { 1 }
+        cmds.reply("{\"count\":${c.n}}")
+        cmds.call("session.list", "{}")
+    } else if name == "take" {
+        c.n -= 1
     }
 }
 
-fn save_counter(c: Counter) -> str { "${c.n}" }
-
-fn run(input: str) -> Vec<str> {
-    handle(input, Counter {}, draw_counter, on_counter, save_counter).lines().map { l => l.clone() }
+fn t_read(c: Counter, source: str, args: Args) -> Vec<str> {
+    let rows: Vec<str> = []
+    for i in 0..c.n {
+        rows.push("{\"id\":\"row $i\"}")
+    }
+    rows
 }
 
-test "one batch restores state, handles the event, draws and saves" {
+fn t_save(c: Counter) -> str { "${c.n}" }
+
+fn t_spec() -> Spec {
+    Spec {
+        flavor: "dev.t.x.pane",
+        plugin: "x",
+        title: "X \"quoted\"",
+        description: "d",
+        sources: [Source { name: "rows", description: "Rows", params: [Param { name: "of" }] }],
+        actions: [
+            Action { name: "add", title: "Add", description: "Adds", key: "a", params: [Param { name: "by", kind: "integer", optional: true }] },
+            Action { name: "take", title: "Take", description: "Takes", key: "t" },
+            Action { name: "paint", title: "Paint", description: "Paints", params: [Param { name: "color", choices: ["red", "blue"] }] },
+        ],
+    }
+}
+
+fn run(input: str) -> Vec<str> {
+    handle(t_spec(), input, Counter {}, t_load, t_view, t_act, t_read, t_save).lines().map { l => l.clone() }
+}
+
+test "one batch restores state, acts, shows the view and saves" {
     let out = run("""
-        {"op":"init","state":{"json":"5"},"size":[40,10]}
-        {"op":"key","event":{"key":"+","text":"+"}}
-        {"op":"draw","width":40,"height":10}
+        {"op":"init","state":{"json":"5"}}
+        {"op":"action","name":"add","args":{"by":2},"via":"key"}
+        {"op":"view"}
         {"op":"shutdown"}
         """)
     assert out.len() == 4
-    assert out[2].contains("Count: 6")
-    assert out[3] == "{\"ok\":true,\"state\":{\"json\":\"6\"}}"
+    assert out[1] == "{\"ok\":true,\"result\":{\"count\":7}}"
+    assert out[2].contains("\"title\":\"Count 7\"")
+    assert out[3] == "{\"ok\":true,\"state\":{\"json\":\"7\"},\"calls\":[{\"method\":\"session.list\",\"params\":{}}]}"
 }
 
-test "a new block has no state, and methods answer and call" {
+test "a method is refused when the action cannot run or its arguments are wrong" {
     let out = run("""
         {"op":"init","state":{}}
-        {"op":"method","name":"get","args":{}}
-        {"op":"method","name":"nope","args":{}}
+        {"op":"action","name":"take","args":{},"via":"method"}
+        {"op":"action","name":"paint","args":{},"via":"method"}
+        {"op":"action","name":"paint","args":{"color":"green"},"via":"method"}
+        {"op":"action","name":"nope","args":{}}
         {"op":"shutdown"}
         """)
-    assert out[1] == "{\"ok\":true,\"result\":{\"count\":0}}"
-    assert out[2].contains("unknown method: nope") && out[2].starts_with("{\"ok\":false")
-    assert out[3].contains("\"calls\":[{\"method\":\"session.list\",\"params\":{}}]")
+    assert out[1] == "{\"ok\":false,\"error\":\"nothing to take\"}"
+    assert out[2].contains("missing argument: color")
+    assert out[3].contains("color must be one of: red, blue")
+    assert out[4].contains("unknown action: nope")
+    assert out[5] == "{\"ok\":true,\"state\":{\"json\":\"0\"}}"
 }
 
-test "text is clipped to the frame and stripped of control characters" {
+test "ui lists every action with why it cannot run, and what read accepts" {
+    let out = run("""
+        {"op":"init","state":{}}
+        {"op":"ui"}
+        {"op":"shutdown"}
+        """)
+    assert out[1].contains("{\"name\":\"take\",\"description\":\"Takes\",\"key\":\"t\",\"params\":[],\"unavailable\":\"nothing to take\"}")
+    assert out[1].contains("\"name\":\"add\"") && out[1].contains("\"sources\":[{\"name\":\"rows\"")
+}
+
+test "read filters and pages records" {
+    let out = run("""
+        {"op":"init","state":{"json":"25"}}
+        {"op":"read","args":{"source":"rows","filter":"ROW 1","offset":1,"limit":2}}
+        {"op":"read","args":{"source":"other"}}
+        {"op":"shutdown"}
+        """)
+    // "row 1" and "row 10" to "row 19" match.
+    assert out[1] == "{\"ok\":true,\"result\":{\"source\":\"rows\",\"total\":11,\"offset\":1,\"rows\":[{\"id\":\"row 10\"},{\"id\":\"row 11\"}]}}"
+    assert out[2].contains("unknown source: other")
+}
+
+test "control characters cannot reach the screen, but newlines stay" {
+    let dirty = std.json.encode("a\u{1b}[31mb\tc\nd\u{7f}\u{9b}é\\n \"q\"")
+    assert scrub(dirty) == "\"a[31mb    c\\ndé\\\\n \\\"q\\\"\""
+}
+
+test "text is clipped to the frame" {
     assert fit("hello world", 8) == "hello w…"
-    assert sanitize("a\u{1b}[31mb\tc") == "a[31mb    c"
     assert pad("ab", 4) == "ab  "
     assert wrap("one two three", 7) == ["one two", "three"]
-    assert scroll_to(12, 0, 10) == 3
-    assert scroll_to(1, 5, 10) == 1
 }
 
-test "the generated plugin has no placeholders left and escapes strings" {
-    let spec = Spec { flavor: "dev.t.x.pane", plugin: "x", title: "X \"quoted\"", description: "d", tick_ms: 250, methods: [Method { name: "go", description: "Go", args: [Arg { name: "to", kind: "string?" }] }] }
-    let block = block_lua(spec, "/bin/x")
-    let init = init_lua(spec, "/bin/x")
-    for left in ["@FLAVOR@", "@TITLE@", "@METHODS@", "@MS@", "@START@", "@BINARY@"] {
+test "a spec is checked" {
+    assert check_spec(t_spec()) == ""
+    let taken = Spec { flavor: "a.b", plugin: "x", title: "X", description: "d", actions: [Action { name: "read", title: "R", description: "d" }] }
+    assert check_spec(taken).contains("taken")
+    let twice = Spec { flavor: "a.b", plugin: "x", title: "X", description: "d", actions: [Action { name: "a", title: "A", description: "d", key: "a" }, Action { name: "b", title: "B", description: "d", key: "a" }] }
+    assert check_spec(twice).contains("key")
+}
+
+test "the generated plugin declares every action and escapes strings" {
+    let block = block_lua(t_spec(), "/bin/x")
+    let init = init_lua(t_spec(), "/bin/x")
+    for left in ["@FLAVOR@", "@TITLE@", "@METHODS@", "@ACTIONS@", "@EVENTS@", "@BINARY@", "@TIMEOUT@", "@DESCRIPTION@"] {
         assert !block.contains(left) && !init.contains(left)
     }
     assert block.contains("title = \"X \\\"quoted\\\"\"")
-    assert block.contains("args = { to = \"string?\" }")
-    assert block.contains("block:every(250 / 1000")
+    assert block.contains("args = { by = \"integer?\", }")
+    assert block.contains("add = { by = \"integer?\", },")
+    assert block.contains("read = {") && block.contains("of = \"string?\"")
+    // Only methods that need no argument go in the command palette.
+    assert block.contains("title = \"Take\",") && !block.contains("description = \"Paints\",\n      title")
 }
 
 test "init.lua loads a plugin once and keeps what was there" {

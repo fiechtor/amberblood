@@ -10,12 +10,12 @@ blood lint .
 (cd examples/counter && blood build -o bin/counter)
 counter=$PWD/examples/counter/bin/counter
 
-# One event through the built program, as the plugin's Lua sends it.
+# One key press through the built program, as the plugin's Lua sends it.
 printf '%s\n' \
-    '{"op":"init","state":{},"size":[40,8]}' \
-    '{"op":"key","event":{"key":"space"}}' \
-    '{"op":"draw","width":40,"height":8}' \
-    '{"op":"shutdown"}' | "$counter" | grep -q 'Count: 1'
+    '{"op":"init","state":{}}' \
+    '{"op":"action","name":"add","args":{},"via":"key"}' \
+    '{"op":"view"}' \
+    '{"op":"shutdown"}' | "$counter" | grep -q '"value":"1"'
 
 # install and uninstall against a throwaway Rex config directory.
 config=$(mktemp -d)

@@ -25,7 +25,7 @@ pub struct DrawOp {
     pub spans: Vec<Span>
 }
 
-/// The cells of the block, 1-based. Printing clips to the frame.
+/// Cells for free drawing, 1-based. Printing clips to the frame. Put `ops` in `View.canvas`.
 pub struct Frame {
     pub width: u64
     pub height: u64
@@ -101,13 +101,6 @@ pub fn wrap(s: str, width: u64) -> Vec<str> {
     }
     if !line.is_empty() { lines.push(line.clone()) }
     lines
-}
-
-/// The first row to show so that row `cursor` is visible in `height` rows.
-pub fn scroll_to(cursor: u64, offset: u64, height: u64) -> u64 {
-    if height == 0 || cursor < offset { return cursor }
-    if cursor >= offset + height { return cursor - height + 1 }
-    offset
 }
 
 pub fn Frame.print_spans(mut f: Frame, x: u64, y: u64, move spans: Vec<Span>) {

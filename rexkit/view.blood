@@ -1,0 +1,130 @@
+/// What is on screen. The library picks the layout from what is filled in: a list beside the detail,
+/// tabs, a second list above or beside the document. Narrow blocks show one pane at a time.
+///
+/// A `tone` is a meaning, not a color: `""`, `"good"`, `"warn"`, `"bad"`, `"muted"` or `"accent"`.
+namespace rexkit
+
+@derive(std.Json)
+pub struct Row {
+    /// What actions get to say which row is meant.
+    pub id: str
+    pub label: str
+    /// Shown at the right edge.
+    pub detail: str = ""
+    pub tone: str = ""
+    /// One or two cells before the label, such as `●`.
+    pub marker: str = ""
+    pub marker_tone: str = ""
+    /// Indentation, for trees.
+    pub depth: u64 = 0
+}
+
+@derive(std.Json)
+pub struct List {
+    /// Empty for no list.
+    pub id: str = ""
+    pub rows: Vec<Row> = []
+    pub selected: str = ""
+    /// Action run when the highlight moves. Without it, moving only moves the cursor.
+    pub select: str = ""
+    /// Action run by enter or a click.
+    pub activate: str = ""
+    /// The argument of those actions that takes the row's `id`.
+    pub param: str = ""
+    pub empty: str = ""
+}
+
+/// A search field, run on every change.
+@derive(std.Json)
+pub struct Search {
+    pub action: str = ""
+    pub param: str = ""
+    pub text: str = ""
+}
+
+@derive(std.Json)
+pub struct Tab {
+    pub id: str
+    pub label: str
+}
+
+@derive(std.Json)
+pub struct Tabs {
+    pub items: Vec<Tab> = []
+    pub selected: str = ""
+    pub action: str = ""
+    pub param: str = ""
+}
+
+@derive(std.Json)
+pub struct Text {
+    pub text: str
+    pub tone: str = ""
+}
+
+@derive(std.Json)
+pub struct Field {
+    pub label: str
+    pub value: str
+    pub tone: str = ""
+}
+
+@derive(std.Json)
+pub struct Document {
+    /// Changes when another document is shown, which scrolls back to the top.
+    pub key: str = ""
+    /// `"plain"`, `"markdown"` or `"diff"`.
+    pub kind: str = "plain"
+    pub title: str = ""
+    pub lines: Vec<str> = []
+}
+
+/// A value for an argument of an action: `action` is empty to mean every action.
+@derive(std.Json)
+pub struct Value {
+    pub action: str = ""
+    pub param: str
+    pub value: str
+}
+
+/// Choices that are only known at run time.
+@derive(std.Json)
+pub struct Choices {
+    pub action: str
+    pub param: str
+    pub values: Vec<str>
+}
+
+@derive(std.Json)
+pub struct Unavailable {
+    pub action: str
+    pub reason: str
+}
+
+@derive(std.Json)
+pub struct View {
+    /// Header, with facts such as counts after it.
+    pub title: str = ""
+    pub summary: Vec<Text> = []
+    /// Shown instead of the key hints.
+    pub message: str = ""
+    pub search: Search = Search {}
+    pub list: List = List {}
+    /// Title of the detail pane, with facts under it.
+    pub heading: str = ""
+    pub facts: Vec<Text> = []
+    pub tabs: Tabs = Tabs {}
+    pub nav: List = List {}
+    pub fields: Vec<Field> = []
+    pub document: Document = Document {}
+    /// Free drawing, for display only: nothing in it can be clicked.
+    pub canvas: Vec<DrawOp> = []
+    pub canvas_rows: u64 = 0
+    /// Fills arguments on a key press or click, such as the selected item. Methods get none of it.
+    pub context: Vec<Value> = []
+    /// Text a prompt starts with.
+    pub prefill: Vec<Value> = []
+    pub choices: Vec<Choices> = []
+    /// Actions that cannot run now.
+    pub unavailable: Vec<Unavailable> = []
+}
