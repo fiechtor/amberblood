@@ -1,0 +1,90 @@
+namespace rexkit
+
+fn press(name: str) -> Key {
+    Key { key: name.clone(), text: "", ctrl: false, alt: false, shift: false }
+}
+
+fn ctrl(name: str) -> Key {
+    Key { key: name.clone(), text: "", ctrl: true, alt: false, shift: false }
+}
+
+fn screen(f: Frame) -> str {
+    let out = ""
+    for op in f.ops {
+        for span in op.spans {
+            out.push(span.text)
+        }
+        out.push("\n")
+    }
+    out
+}
+
+test "a list scrolls only when it must" {
+    let l = ListView {}
+    for _ in 0..4 {
+        assert l.key(press("down"), 10, 3)
+    }
+    assert l.selected == 4 && l.first(10, 3) == 2
+    let _ = l.key(press("up"), 10, 3)
+    assert l.first(10, 3) == 2
+    let _ = l.key(press("end"), 10, 3)
+    assert l.first(10, 3) == 7
+    assert l.first(0, 3) == 0 && l.first(2, 3) == 0
+    assert !l.key(press("x"), 10, 3)
+}
+
+test "a list takes clicks and the wheel" {
+    let l = ListView {}
+    assert l.mouse(Mouse { x: 1, y: 7, kind: .Press }, 5, 10, 4)
+    assert l.selected == 2
+    assert !l.mouse(Mouse { x: 1, y: 4, kind: .Press }, 5, 10, 4)
+    assert !l.mouse(Mouse { x: 1, y: 9, kind: .Press }, 5, 10, 4)
+    let _ = l.mouse(Mouse { x: 1, y: 5, kind: .WheelDown }, 5, 10, 4)
+    assert l.selected == 5 && l.first(10, 4) == 2
+    let _ = l.mouse(Mouse { x: 1, y: 5, kind: .WheelUp }, 5, 10, 4)
+    assert l.selected == 2
+}
+
+test "an input edits text with wide and accented characters" {
+    let t = TextInput {}
+    for name in ["h", "é", "space", "x", "left", "backspace", "backspace", "e"] {
+        assert t.key(press(name))
+    }
+    assert t.text == "hex"
+    assert !t.key(press("enter")) && !t.key(press("esc")) && !t.key(press("up"))
+    t.insert("a\nb\u{1b}")
+    assert t.text == "hea bx"
+    assert t.key(ctrl("w"))
+    assert t.text == "hea x"
+    let _ = t.key(ctrl("u"))
+    assert t.text == "x" && t.cursor == 0
+    t.set("日本語")
+    let _ = t.key(press("backspace"))
+    assert t.text == "日本"
+    let bad = TextInput { text: "é", cursor: 1 }
+    let _ = bad.key(press("a"))
+    assert bad.text == "éa"
+}
+
+test "widgets draw inside their size" {
+    let f = Frame.new(40, 10)
+    let t = TextInput {}
+    t.set("abcdefghij")
+    f.input(1, 1, 5, t, Style {})
+    f.bar(1, 2, 10, 1, 1000, Style {})
+    f.bar(1, 3, 10, 999, 1000, Style {})
+    f.boxed(1, 4, 4, 2, Style {})
+    f.hints(1, 6, [Hint { key: "q", label: "quit" }, Hint { key: "/", label: "search" }], Style {})
+    f.text_view(1, 7, 6, 2, ["one", "two long line"], 1, Style {})
+    assert screen(f) == "ghij \n█░░░░░░░░░\n█████████░\n╭──╮\n╰──╯\nq quit · / search\ntwo l…\n      \n"
+    let rows = Frame.new(10, 5)
+    rows.list(1, 1, 4, 2, ["a", "b", "c"], ListView { selected: 2 }, Style {}, Style { bold: true })
+    assert screen(rows) == "b   \nc   \n"
+    assert rows.ops[1].spans[0].style.bold
+}
+
+test "widget state survives a round trip" {
+    let l = std.json.decode<ListView>(std.json.encode(ListView { selected: 3, offset: 1 }))?
+    assert l.selected == 3 && l.offset == 1
+    assert scroll_by(0, true, 5, 8, 4) == 4 && scroll_by(2, false, 5, 8, 4) == 0
+}

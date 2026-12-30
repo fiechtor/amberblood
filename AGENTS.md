@@ -21,7 +21,8 @@ Blood is pre-alpha and changes often, so check its own docs rather than memory: 
 | `src/frame.blood` | `Frame`, `Style`, `DrawOp`, and text helpers that measure in terminal cells |
 | `src/serve.blood` | The JSON-lines protocol (`handle`) and the command line (`serve`) |
 | `src/lua.blood` | The generated `init.lua` and `block.lua`, and the installer |
-| `src/rexkit_tests.blood` | Tests |
+| `src/widgets.blood` | `ListView`, `TextInput`, and drawing helpers on `Frame` |
+| `src/*_tests.blood` | Tests |
 | `examples/counter/` | A runnable block, as its own package (listed in `workspace.blood`) |
 
 Sources live in `src/` (set by `src:` in `package.blood`) because Blood refuses to load a package with a symlink among its files, and `CLAUDE.md` at the root is a symlink to this file. Keep symlinks out of `src/`.
@@ -64,6 +65,6 @@ A blank capture right after `block new` usually means nothing has drawn yet: res
 
 ## Gaps
 
-- Not ported: agent status, messages between blocks, background tasks, widgets, canvases, the server API crates.
+- Not ported: agent status, messages between blocks, background tasks, canvases, the server API crates.
 - The Lua does not forward mouse release or drag, so `MouseKind.Release` and `Drag` never reach a block.
 - Ticks, paste and focus events are generated but have not been tried against a running Rex.

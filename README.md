@@ -28,12 +28,26 @@ Rex stops any program that outlives the Lua callback that started it, so the pro
 | `Frame`, `Style`, `fit`, `pad`, `wrap`, `scroll_to` | `src/frame.blood` |
 | `serve`, and `handle` for testing without I/O | `src/serve.blood` |
 | Lua generator and installer | `src/lua.blood` |
+| `ListView`, `TextInput`, and `Frame` helpers: `list`, `text_view`, `input`, `hints`, `bar`, `boxed` | `src/widgets.blood` |
 
 `cmds.call(method, params_json)` asks Rex to call a server method after the event (`rex api list`). In the params, `rexkit.HERE` as `session_id` means the block's session, and as `anchor_id` the block itself.
 
+## Widgets
+
+`ListView` and `TextInput` derive `std.Json`, so keep them in your saved state. Give them events in `on` and draw them in `draw`:
+
+```blood
+.KeyPress(k) => { let _ = list.key(k, rows.len(), height) }
+.Click(m) => { let _ = list.mouse(m, top, rows.len(), height) }
+```
+
+```blood
+f.list(1, top, width, height, rows, list, rexkit.Style {}, rexkit.Style { bg: "#3a2a31" })
+```
+
 ## Not ported
 
-Agent status, messages between blocks, background tasks, widgets, canvases, and the server API crates.
+Agent status, messages between blocks, background tasks, canvases, and the server API crates.
 
 ## Test
 
