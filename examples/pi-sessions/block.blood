@@ -255,7 +255,8 @@ pub fn act(mut app: App, move name: str, move args: rexkit.Args, mut cmds: rexki
                 } else {
                     // Only ever pi, on a session file this block found itself.
                     let command = "[\"pi\",\"--session\",${rexkit.quote_json(app.sessions[at].path)}]"
-                    open_pane("{\"cwd\":$dir,\"command\":$command}", mut cmds)
+                    // Interactive, because `pi` and Node are often put on the PATH by `.zshrc`.
+                    open_pane("{\"cwd\":$dir,\"command\":$command,\"interactive\":true}", mut cmds)
                 }
             } else {
                 cmds.fail("no session with id $id; see read sessions")

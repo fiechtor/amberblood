@@ -53,7 +53,7 @@ test "sessions are listed with their subagents, folders and conversation" {
 
         // Resuming runs pi on that file and nothing else.
         let (_, _, resumed) = turn(root, call("resume", "{\"session\":\"aaa\"}"))
-        assert resumed.contains("session.new_split") && resumed.contains("--session") && resumed.contains("one.jsonl")
+        assert resumed.contains("session.new_split") && resumed.contains("--session") && resumed.contains("one.jsonl") && resumed.contains("\"interactive\":true")
 
         let (refused, _, _) = turn(root, call("resume", "{\"session\":\"nope\"}"))
         assert refused.contains("no session with id nope")
