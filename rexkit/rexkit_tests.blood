@@ -22,7 +22,7 @@ fn t_act(mut c: Counter, move name: str, move args: Args, mut cmds: Cmds) {
     }
 }
 
-fn t_read(c: Counter, source: str, args: Args) -> Vec<str> {
+fn t_read(c: Counter, source: str, args: Args, mut cmds: Cmds) -> Vec<str> {
     let rows: Vec<str> = []
     for i in 0..c.n {
         rows.push("{\"id\":\"row $i\"}")

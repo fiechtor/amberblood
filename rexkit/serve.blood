@@ -154,7 +154,8 @@ fn farewell(state: str, cmds: Cmds) -> str {
 /// - `load(state, saved, options)` restores what `save` returned (empty for a new block).
 /// - `view(state)` says what is on screen.
 /// - `act(state, name, args, cmds)` performs an action.
-/// - `read(state, source, args)` lists the records of a source, each a JSON object with an `id`.
+/// - `read(state, source, args, cmds)` lists the records of a source, each a JSON object with an `id`.
+///   It can `cmds.fail` with a reason.
 pub fn handle<S>(
     spec: Spec,
     input: str,
@@ -162,7 +163,7 @@ pub fn handle<S>(
     load: (mut S, move str, move str) -> (),
     view: S -> View,
     act: (mut S, move str, move Args, mut Cmds) -> (),
-    read: (S, str, Args) -> Vec<str>,
+    read: (S, str, Args, mut Cmds) -> Vec<str>,
     save: S -> str,
 ) -> str {
     let s = move state
@@ -216,8 +217,12 @@ pub fn handle<S>(
                     cmds.fail("unknown source: $source")
                     answer(cmds, "", "")
                 } else {
-                    let rows = read(s, source, args)
-                    answer(cmds, "", scrub(page(source, rows, args.str("filter"), args.int("offset"), args.int("limit"))))
+                    let filter = args.str("filter")
+                    let offset = args.int("offset")
+                    let limit = args.int("limit")
+                    let rows = read(s, source, args, mut cmds)
+                    let result = if cmds.error.is_empty() { scrub(page(source, rows, filter, offset, limit)) } else { "" }
+                    answer(cmds, "", result)
                 }
             }
             "shutdown" => farewell(save(s), Cmds { calls: calls.clone() })
@@ -245,7 +250,7 @@ pub fn serve<S>(
     load: (mut S, move str, move str) -> (),
     view: S -> View,
     act: (mut S, move str, move Args, mut Cmds) -> (),
-    read: (S, str, Args) -> Vec<str>,
+    read: (S, str, Args, mut Cmds) -> Vec<str>,
     save: S -> str,
 ) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let args = std.os.args()

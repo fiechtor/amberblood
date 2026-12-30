@@ -40,7 +40,7 @@ fn act(mut c: Counter, move name: str, move args: rexkit.Args, mut cmds: rexkit.
     cmds.reply("{\"count\":${c.n}}")
 }
 
-fn read(c: Counter, source: str, args: rexkit.Args) -> Vec<str> {
+fn read(c: Counter, source: str, args: rexkit.Args, mut cmds: rexkit.Cmds) -> Vec<str> {
     ["{\"id\":${rexkit.quote_json(c.name)},\"count\":${c.n}}"]
 }
 

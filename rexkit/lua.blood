@@ -292,14 +292,18 @@ local function draw_list(block, r, list)
     return
   end
   local lists = block.cache.lists
+  local detail = 0
+  for _, row in ipairs(list.rows) do detail = math.max(detail, rex.text.width(row.detail)) end
   lists[list.id] = r.f:list{
     items = list.rows,
     selected = cursor(block, list),
     last = lists[list.id],
-    columns = { {}, {}, {}, { align = "right" } },
+    columns = { {}, {}, {}, { width = detail, align = "right" } },
     row = function(row)
+      -- Rex shrinks the last column first, so a long label is cut here to leave room for the detail.
+      local room = math.max(1, r.w - detail - rex.text.width(row.marker) - 2 * row.depth - 7)
       local marker = row.marker ~= "" and toned(row.marker .. " ", row.marker_tone) or ""
-      return { string.rep("  ", row.depth), marker, toned(row.label, row.tone), TONES.muted(row.detail) }
+      return { string.rep("  ", row.depth), marker, toned(rex.text.truncate(row.label, room), row.tone), TONES.muted(row.detail) }
     end,
   }
 end
@@ -634,7 +638,11 @@ local function mouse(block, ev)
     return
   end
   for _, tab in ipairs(areas.tabs or {}) do
-    if inside(tab, x, y) then return run(block, view.tabs.action, { [view.tabs.param] = tab.id }) end
+    if inside(tab, x, y) then
+      -- Without a tab action, each tab's id names the action that shows it.
+      if view.tabs.action == "" then return run(block, tab.id) end
+      return run(block, view.tabs.action, { [view.tabs.param] = tab.id })
+    end
   end
   for _, name in ipairs({ "list", "nav" }) do
     local list = view[name]

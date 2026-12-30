@@ -48,6 +48,7 @@ pub struct Tab {
     pub label: str
 }
 
+/// With no `action`, clicking a tab runs the action named like its `id`.
 @derive(std.Json)
 pub struct Tabs {
     pub items: Vec<Tab> = []
