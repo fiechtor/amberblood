@@ -8,7 +8,8 @@ A Blood library (package name `rexkit`, one flat `namespace rexkit`) for writing
 export PATH="$HOME/.blood/bin:$PATH"   # if `blood` is not found
 blood check --all-errors
 blood test
-blood lint
+blood lint .
+scripts/check.sh      # all of the above, plus the example end to end; what CI runs
 ```
 
 Blood is pre-alpha and changes often, so check its own docs rather than memory: `blood guide`, `blood guide list`, `blood map --sig 'std.*'`, `blood show --docs <name>`. Written against Blood 0.0.28 and Rex 1.1.0-preview.4.
@@ -17,15 +18,17 @@ Blood is pre-alpha and changes often, so check its own docs rather than memory: 
 
 | File | Holds |
 | --- | --- |
-| `src/lib.blood` | Public types: `Spec`, `Method`, `Event`, `Key`, `Mouse`, `Cmds` |
-| `src/frame.blood` | `Frame`, `Style`, `DrawOp`, and text helpers that measure in terminal cells |
-| `src/serve.blood` | The JSON-lines protocol (`handle`) and the command line (`serve`) |
-| `src/lua.blood` | The generated `init.lua` and `block.lua`, `install` and `uninstall` |
-| `src/widgets.blood` | `ListView`, `TextInput`, and drawing helpers on `Frame` |
-| `src/*_tests.blood` | Tests |
+| `rexkit/lib.blood` | Public types: `Spec`, `Method`, `Event`, `Key`, `Mouse`, `Cmds` |
+| `rexkit/frame.blood` | `Frame`, `Style`, `DrawOp`, and text helpers that measure in terminal cells |
+| `rexkit/serve.blood` | The JSON-lines protocol (`handle`) and the command line (`serve`) |
+| `rexkit/lua.blood` | The generated `init.lua` and `block.lua`, `install` and `uninstall` |
+| `rexkit/widgets.blood` | `ListView`, `TextInput`, and drawing helpers on `Frame` |
+| `rexkit/*_tests.blood` | Tests |
 | `examples/counter/` | A runnable block, as its own package (listed in `workspace.blood`) |
 
-Sources live in `src/` (set by `src:` in `package.blood`) because Blood refuses to load a package with a symlink among its files, and `CLAUDE.md` at the root is a symlink to this file. Keep symlinks out of `src/`.
+The library is the package in `rexkit/`, not the repository root, so that others can depend on it over Git with `--path rexkit`: Blood refuses to export or load a package with a symlink in it, and `CLAUDE.md` at the root is a symlink to this file. Keep symlinks out of `rexkit/` and `examples/`.
+
+`workspace.blood` pins the Blood version, and `.github/workflows/ci.yml` installs the same one. Change both together.
 
 ## The model
 
@@ -42,7 +45,7 @@ Rex stops any program that outlives the Lua callback that started it. So a block
 - Every string put into Lua goes through `quote_lua`, and into JSON through `quote_json`.
 - Text on screen goes through `fit`, `pad` or `wrap`, which strip control characters. File contents must not be able to send escape sequences.
 - `install` edits the user's Rex `init.lua`. It may only append, and must leave a file it cannot read as it is.
-- A change to the protocol needs both sides: `src/serve.blood` and the Lua in `src/lua.blood`.
+- A change to the protocol needs both sides: `rexkit/serve.blood` and the Lua in `rexkit/lua.blood`.
 - `uninstall` removes only the exact line `install` appends and files that start with the generated header. If anything else still loads the plugin, it changes nothing.
 - Rex limits: a method call waits at most 10 seconds, and plugins get only the system `PATH`.
 

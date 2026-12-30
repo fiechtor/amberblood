@@ -1,8 +1,13 @@
 # rexkit-blood
 
+[![CI](https://github.com/fiechtor/rexkit-blood/actions/workflows/ci.yml/badge.svg)](https://github.com/fiechtor/rexkit-blood/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Write [Rex](https://www.superlogical.com/rex) blocks in [Blood](https://github.com/anomalyco/blood). A Blood port of the core of [RexKit](https://github.com/ZBGC/rexkit)'s `rexkit-block` crate (see `LICENSE`).
 
-Needs Rex 1.1.0-preview.2 or later and Blood 0.0.28.
+A block is a pane in Rex that is not a terminal. This is a community project, made neither by Superlogical nor by the Blood authors. It is early: Blood is pre-alpha, and names here can still change.
+
+Needs Blood 0.0.28 and Rex 1.1.0-preview.2 or later (the version RexKit asks for; tried here with 1.1.0-preview.4). The generated plugin and `install` have been used on macOS only.
 
 ## A block
 
@@ -17,7 +22,15 @@ rex block new dev.rexkit.counter.pane
 ./bin/counter uninstall     # removes what install added; then reload again
 ```
 
-For your own block, depend on the library with `Dep { name: "rexkit", source: .Path { path: "..." } }` in a Blood workspace that lists both.
+## Use it in your own block
+
+In your package, add the library at a commit. It runs programs, reads and writes files and the environment, and uses standard input and output, so Blood asks you to grant those:
+
+```sh
+blood pkg add github:fiechtor/rexkit-blood@<commit-sha> --path rexkit --caps Env,Fs,Process,Stdio
+```
+
+`<commit-sha>` is the full 40-character hash. There are no release tags yet.
 
 ## How it works
 
@@ -25,11 +38,11 @@ Rex stops any program that outlives the Lua callback that started it, so the pro
 
 | Piece | Where |
 | --- | --- |
-| `Spec`, `Event`, `Cmds` | `src/lib.blood` |
-| `Frame`, `Style`, `fit`, `pad`, `wrap`, `scroll_to` | `src/frame.blood` |
-| `serve`, and `handle` for testing without I/O | `src/serve.blood` |
-| Lua generator and installer | `src/lua.blood` |
-| `ListView`, `TextInput`, and `Frame` helpers: `list`, `text_view`, `input`, `hints`, `bar`, `boxed` | `src/widgets.blood` |
+| `Spec`, `Event`, `Cmds` | `rexkit/lib.blood` |
+| `Frame`, `Style`, `fit`, `pad`, `wrap`, `scroll_to` | `rexkit/frame.blood` |
+| `serve`, and `handle` for testing without I/O | `rexkit/serve.blood` |
+| Lua generator and installer | `rexkit/lua.blood` |
+| `ListView`, `TextInput`, and `Frame` helpers: `list`, `text_view`, `input`, `hints`, `bar`, `boxed` | `rexkit/widgets.blood` |
 
 `cmds.call(method, params_json)` asks Rex to call a server method after the event (`rex api list`). In the params, `rexkit.HERE` as `session_id` means the block's session, and as `anchor_id` the block itself.
 
@@ -50,11 +63,9 @@ f.list(1, top, width, height, rows, list, rexkit.Style {}, rexkit.Style { bg: "#
 
 Agent status, messages between blocks, background tasks, canvases, and the server API crates.
 
-## Test
+## Contributing
 
-```sh
-blood test
-```
+`scripts/check.sh` runs everything CI does. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

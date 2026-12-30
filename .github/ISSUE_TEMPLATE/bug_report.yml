@@ -1,0 +1,21 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How to reproduce it
+      description: The smallest block or test that shows it.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Versions
+      description: Output of `blood --version` and `rex version`, and your operating system.
+    validations:
+      required: true
