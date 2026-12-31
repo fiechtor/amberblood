@@ -13,6 +13,9 @@ blood lint examples/counter
 (cd examples/counter && blood build -o bin/counter)
 (cd examples/bloodpool && blood build -o bin/bloodpool)
 (cd examples/pi-sessions && blood build -o bin/pisessions)
+# Built to prove they link. Neither runs outside Rex.
+(cd examples/native && blood build native.main -o bin/native)
+(cd examples/poraui && blood build dashboard.main -o bin/dashboard)
 counter=$PWD/examples/counter/bin/counter
 
 # One key press through the built program, as the plugin's Lua sends it.

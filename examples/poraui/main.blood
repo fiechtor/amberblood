@@ -24,7 +24,7 @@ struct St {
     want_resume: str = ""
 }
 
-fn chart_of(rows: Vec<Row>, since: str) -> poraui.ChartData {
+fn chart_of(rows: Vec<Row>, query: str, since: str) -> poraui.ChartData {
     let days = days_of(rows)
     let labels: Vec<str> = []
     let values: Vec<f64> = []
@@ -33,10 +33,7 @@ fn chart_of(rows: Vec<Row>, since: str) -> poraui.ChartData {
     for i in 0..n {
         let day = days[n - 1 - i].clone()
         if !since.is_empty() && day < since { continue }
-        let total: u64 = 0
-        for r in rows {
-            if r.day == day { total += r.cost_micro }
-        }
+        let total = day_cost(rows, day, query, since)
         labels.push("${if day.len() >= 10 { day[5..10] } else { day[..] }}")
         values.push(total.to_f64() / 1000000.0)
     }
@@ -67,7 +64,7 @@ fn find(rows: Vec<Row>, id: str) -> Option<u64> {
 fn show(mut s: St) {
     let since = cutoff(s.rows, s.range)
     s.table.replace(items_of(s.rows, s.query, since))
-    s.chart = chart_of(s.rows, since)
+    s.chart = chart_of(s.rows, s.query, since)
 }
 
 /// The one place a command is carried out, whether a person or a script asked. Returns why not,
@@ -286,7 +283,7 @@ fn empty() -> St {
     let items: Vec<poraui.Item> = []
     St {
         table: poraui.Collection.new(items, .Single),
-        chart: chart_of(none, ""),
+        chart: chart_of(none, "", ""),
         chart_state: poraui.ChartState.new(),
     }
 }

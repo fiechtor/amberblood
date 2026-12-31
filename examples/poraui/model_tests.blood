@@ -24,3 +24,13 @@ test "money rounds to cents" {
     assert money(1_234_999) == "$1.23"
     assert money(1_235_000) == "$1.24"
 }
+
+test "the chart's totals follow the search" {
+    let rows: Vec<Row> = [
+        Row { id: "a", path: "", title: "fix login", folder: "", day: "2030-01-02", cost_micro: 2_000_000 },
+        Row { id: "b", path: "", title: "add export", folder: "", day: "2030-01-02", cost_micro: 1_000_000 },
+    ]
+    assert day_cost(rows, "2030-01-02", "", "") == 3_000_000
+    assert day_cost(rows, "2030-01-02", "export", "") == 1_000_000
+    assert day_cost(rows, "2030-01-02", "nothing", "") == 0
+}
