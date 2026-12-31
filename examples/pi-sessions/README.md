@@ -85,6 +85,6 @@ The block's program runs on the machine of the Rex server it is installed in, an
 
 | File | Holds |
 | --- | --- |
-| `sessions.blood` | Finding and reading pi's files |
+| `../pi-scan/sessions.blood` | Finding and reading pi's files (shared with the dashboard) |
 | `block.blood` | What is on screen, the actions, the sources |
 | `block_tests.blood` | Tests, on made-up sessions only |

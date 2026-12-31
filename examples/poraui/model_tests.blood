@@ -1,0 +1,26 @@
+namespace dashboard
+
+fn row(day: str, title: str) -> Row {
+    Row { id: title.clone(), path: "", title: title.clone(), folder: "~/demo", day: day.clone() }
+}
+
+test "a range keeps the newest days that had a session" {
+    let rows: Vec<Row> = [row("2030-01-01", "a"), row("2030-01-05", "b"), row("2030-01-03", "c"), row("2030-01-05", "d")]
+    assert days_of(rows).len() == 3
+    assert cutoff(rows, 2) == "2030-01-03"
+    assert cutoff(rows, 0) == ""
+    assert cutoff(rows, 9) == ""
+}
+
+test "search looks in the title and the folder" {
+    let r = row("2030-01-05", "Fix the parser")
+    assert matches(r, "PARSER", "")
+    assert matches(r, "demo", "")
+    assert !matches(r, "parser", "2030-02-01")
+}
+
+test "money rounds to cents" {
+    assert money(0) == "$0.00"
+    assert money(1_234_999) == "$1.23"
+    assert money(1_235_000) == "$1.24"
+}

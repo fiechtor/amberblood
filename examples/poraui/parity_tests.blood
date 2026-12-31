@@ -1,0 +1,49 @@
+/// The rule the example is here to show: no UI without an API.
+namespace dashboard
+
+fn sample() -> St {
+    let s = empty()
+    s.rows.push(Row { id: "a", path: "/s/a.jsonl", title: "fix login", folder: "/demo", day: "2030-01-02", cost_micro: 2_000_000 })
+    s.rows.push(Row { id: "b", path: "/s/b.jsonl", title: "add export", folder: "/demo", day: "2030-01-01", cost_micro: 1_000_000 })
+    show(mut s)
+    s
+}
+
+test "every command has a declared action" {
+    let commands: Vec<Command> = [.Search(""), .Days(7), .Sort(0), .Select("a"), .Resume("a"), .Refresh]
+    let declared = creator().actions
+    assert declared.len() == commands.len()
+    for c in commands {
+        let name = action_of(c)
+        let found = false
+        for a in declared {
+            if a.name == name { found = true }
+        }
+        assert found
+    }
+}
+
+test "a control and its method leave the same state" {
+    let by_hand = sample()
+    let by_call = sample()
+    let _ = rexkit_native.NativeApp.on(mut by_hand, Msg.Query("export"), ui.Cmds.new())
+    let cmds = rexkit_native.Cmds {}
+    let args = rexkit_native.Args { json: std.json.Value.parse("{\"query\":\"export\"}")? }
+    rexkit_native.NativeApp.act(mut by_call, "search", args, mut cmds)
+    assert cmds.error == ""
+    assert rexkit_native.NativeApp.save(by_hand) == rexkit_native.NativeApp.save(by_call)
+    assert by_hand.table.len() == 1 && by_call.table.len() == 1
+}
+
+test "resume asks for pi on that session's file and refuses an unknown id" {
+    let s = sample()
+    assert run(mut s, .Resume("nope")) == "no such session"
+    assert run(mut s, .Resume("b")) == ""
+    match rexkit_native.NativeApp.effect(mut s) {
+        .Open { cwd, command } => {
+            assert cwd == "/demo"
+            assert command.len() == 3 && command[2] == "/s/b.jsonl"
+        }
+        _ => assert false
+    }
+}

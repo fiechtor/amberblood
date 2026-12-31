@@ -1,0 +1,63 @@
+namespace rexkit_native
+
+@derive(Copy, Eq)
+enum CMsg { Add, Toggle }
+
+struct CApp {
+    n: u64 = 0u64
+    on: bool = false
+    name: str = ""
+}
+
+fn c_draw(s: CApp, mut v: ui.View<CMsg>) {
+    v.col("root", ui.Box { gap: 8.0 }) { mut v =>
+        v.label("count ${s.n}")
+        v.button("add", "Add one", CMsg.Add)
+        ui.kit.switch(mut v, "sw", "Switch me", s.on, CMsg.Toggle, .Dark)
+        v.field("name", "Name", s.name, ui.FieldSpec {}) { move text => .Add }
+    }
+}
+
+fn c_on(mut s: CApp, move msg: CMsg, move cmds: ui.Cmds<CMsg>) -> ui.Cmds<CMsg> {
+    match msg {
+        CMsg.Add => s.n += 1u64
+        CMsg.Toggle => s.on = !s.on
+    }
+    move cmds
+}
+
+test "list_controls exposes buttons, switches and text fields from the a11y tree" {
+    let app = CApp {}
+    let w = ui.Scene.open<CMsg>(128u64, 280.0, 220.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, c_draw)
+    let list = controls(w)
+    let saw_button = false
+    let saw_switch = false
+    let saw_field = false
+    let button_id = 0u64
+    for c in list {
+        if c.role == "button" && c.label == "Add one" { saw_button = true; button_id = c.id }
+        if c.role == "switch" && c.label == "Switch me" { saw_switch = true }
+        if c.role == "text_field" && c.label == "Name" { saw_field = true }
+    }
+    assert saw_button && saw_switch && saw_field
+    assert button_id != 0u64
+    let json = controls_json(w)
+    assert json.contains("\"role\":\"button\"")
+    assert json.contains("\"label\":\"Add one\"")
+}
+
+test "activate from a listed control changes state" {
+    let w = ui.Scene.open<CMsg>(128u64, 280.0, 220.0)
+    let app = CApp { n: 2u64 }
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, c_draw)
+    let id = 0u64
+    for c in controls(w) {
+        if c.label == "Add one" { id = c.id }
+    }
+    assert id != 0u64
+    w.input_with(mut app, ui.Input.Activate { id: ui.Id { bits: id } }, c_draw, c_on)
+    assert app.n == 3u64
+}

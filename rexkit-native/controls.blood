@@ -1,0 +1,129 @@
+/// Reading the block's controls from Blood's accessibility tree, for `list_controls`/`activate`.
+namespace rexkit_native
+
+/// One interactive node from the last committed frame's accessibility tree.
+pub struct Control {
+    pub id: u64
+    pub role: str
+    pub label: str
+    pub value: str
+    pub checked: bool
+    pub selected: bool
+    pub disabled: bool
+    pub read_only: bool
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+/// The role name for the raw accessibility role discriminant.
+pub fn role_name(raw: u8) -> str {
+    match raw {
+        0u8 => "group"
+        1u8 => "grid"
+        2u8 => "scroll_area"
+        3u8 => "list"
+        4u8 => "list_item"
+        5u8 => "heading"
+        6u8 => "label"
+        7u8 => "button"
+        8u8 => "text_field"
+        9u8 => "switch"
+        10u8 => "dialog"
+        11u8 => "embed"
+        12u8 => "radio_button"
+        13u8 => "image"
+        _ => "unknown"
+    }
+}
+
+/// Whether a role is an interactive control that can be listed and activated.
+pub fn interactive_role(raw: u8) -> bool {
+    raw == 4u8 || raw == 7u8 || raw == 8u8 || raw == 9u8 || raw == 12u8
+}
+
+fn slice_text(bytes: [u8], at: u32, len: u32) -> str {
+    if len == 0u32 { return "" }
+    let from = at.to_u64()
+    let n = len.to_u64()
+    if from >= bytes.len || from + n > bytes.len { return "" }
+    let v = Vec.with_capacity(n)
+    let i = from
+    while i < from + n {
+        v.push(bytes[i])
+        i += 1u64
+    }
+    std.text.from_utf8(v) catch { _ => "" }
+}
+
+fn abs_origin(nodes: Vec<ui.engine.A11yNode>, n: ui.engine.A11yNode) -> (f32, f32) {
+    let x = n.x
+    let y = n.y
+    let parent = n.parent
+    let steps = 0u64
+    while parent != 0u64 && steps < 64u64 {
+        let found = false
+        for p in nodes {
+            if p.id == parent {
+                x += p.x
+                y += p.y
+                parent = p.parent
+                found = true
+                break
+            }
+        }
+        if !found { break }
+        steps += 1u64
+    }
+    (x, y)
+}
+
+/// Lists the interactive controls committed in the scene's accessibility tree.
+pub fn controls<Msg>(w: ui.Scene<Msg>) -> Vec<Control> {
+    let out: Vec<Control> = []
+    let nodes: Vec<ui.engine.A11yNode> = Vec.with_capacity(64u64)
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    let blob = bytes.view_of()
+    for n in nodes {
+        if !interactive_role(n.role) { continue }
+        let label = slice_text(blob, n.label_at, n.label_len)
+        let value = slice_text(blob, n.value_at, n.value_len)
+        let (ax, ay) = abs_origin(nodes, n)
+        out.push(Control {
+            id: n.id
+            role: role_name(n.role).clone()
+            label: label
+            value: value
+            checked: (n.flags & 1u8) != 0u8
+            selected: (n.flags & 4u8) != 0u8
+            disabled: (n.flags & 8u8) != 0u8
+            read_only: (n.flags & 32u8) != 0u8
+            x: ax
+            y: ay
+            w: n.w
+            h: n.h
+        })
+    }
+    move out
+}
+
+fn json_bool(v: bool) -> str { if v { "true" } else { "false" } }
+
+/// JSON for `list_controls`: `{"controls":[...],"focused":"<id or empty>"}`.
+pub fn controls_json<Msg>(w: ui.Scene<Msg>) -> str {
+    let out = "{\"controls\":["
+    let first = true
+    for c in controls(w) {
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"id\":\"${c.id}\",\"role\":${quote_json(c.role)},\"label\":${quote_json(c.label)},\"value\":${quote_json(c.value)},\"checked\":${json_bool(c.checked)},\"selected\":${json_bool(c.selected)},\"disabled\":${json_bool(c.disabled)},\"read_only\":${json_bool(c.read_only)},\"x\":${c.x},\"y\":${c.y},\"w\":${c.w},\"h\":${c.h}}")
+    }
+    out.push("]")
+    let fid = w.focused()
+    if !fid.is_none() { out.push(",\"focused\":\"${fid.bits}\"") }
+    out.push("}")
+    out
+}

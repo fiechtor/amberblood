@@ -1,0 +1,191 @@
+/// The JSON-lines plugin protocol and data-stream framing shared by every native block.
+///
+/// The plugin protocol is undocumented and was observed against Rex 1.1.0-preview.4
+/// (api revision 69). See `docs/native-ui.md`.
+namespace rexkit_native
+
+/// Pixel geometry Rex reports for a block's pane.
+@derive(Copy, Eq)
+pub struct Size {
+    pub cols: u64 = 80u64
+    pub rows: u64 = 24u64
+    pub cw: u64 = 8u64
+    pub ch: u64 = 16u64
+}
+
+pub fn Size.pixel_w(s: Size) -> u64 { s.cols * s.cw }
+pub fn Size.pixel_h(s: Size) -> u64 { s.rows * s.ch }
+
+/// How many backing pixels to render per logical point. Cell sizes of 12x24 or more are HiDPI.
+pub fn Size.dpr(s: Size) -> u64 {
+    if s.cw >= 12u64 && s.ch >= 24u64 { 2u64 } else { 1u64 }
+}
+
+pub fn Size.logical_w(s: Size) -> f32 {
+    s.pixel_w().to_f32() / s.dpr().to_f32()
+}
+
+pub fn Size.logical_h(s: Size) -> f32 {
+    s.pixel_h().to_f32() / s.dpr().to_f32()
+}
+
+pub fn Size.same(s: Size, o: Size) -> bool {
+    s.cols == o.cols && s.rows == o.rows && s.cw == o.cw && s.ch == o.ch
+}
+
+/// Reads a JSON value from an object, returning `Null` when absent.
+pub fn jvalue(v: std.json.Value, key: str) -> std.json.Value {
+    if v.get_view(key) is .Some(x) { x.to_owned() } else { std.json.Value.Null }
+}
+
+/// A string field, or `""`.
+pub fn jtext(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+/// A non-negative integer field, or `0`.
+pub fn jnum(v: std.json.Value, key: str) -> u64 {
+    if v.get_view(key) is .Some(x) { x.as_u64() ?? 0u64 } else { 0u64 }
+}
+
+/// A boolean field, or `false`.
+pub fn jbool(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false }
+}
+
+/// An element of a JSON array, or `Null`.
+pub fn jindex(v: std.json.Value, i: u64) -> std.json.Value {
+    if v.at_view(i) is .Some(x) { x.to_owned() } else { std.json.Value.Null }
+}
+
+pub fn jcount(v: std.json.Value) -> u64 { v.len() }
+
+/// Updates a size from a message's columns/rows/cell fields, keeping old values for missing ones.
+pub fn size_update(cur: Size, v: std.json.Value) -> Size {
+    let cols = jnum(v, "columns")
+    let rows = jnum(v, "rows")
+    let cw = jnum(v, "cell_width_px")
+    let ch = jnum(v, "cell_height_px")
+    let cw2 = if cw == 0u64 { jnum(v, "cell_width") } else { cw }
+    let ch2 = if ch == 0u64 { jnum(v, "cell_height") } else { ch }
+    Size {
+        cols: if cols > 0u64 { cols } else { cur.cols },
+        rows: if rows > 0u64 { rows } else { cur.rows },
+        cw: if cw2 > 0u64 { cw2 } else { cur.cw },
+        ch: if ch2 > 0u64 { ch2 } else { cur.ch },
+    }
+}
+
+/// A `size_changed` event carries its fields in a nested payload. Returns the new size when this
+/// block.event is one for `block_id`.
+pub fn size_changed_for(v: std.json.Value, block_id: str, cur: Size) -> Option<Size> {
+    let ev = jvalue(v, "event")
+    let kind = jtext(ev, "type")
+    if kind == "size_changed" {
+        let payload = jvalue(ev, "payload")
+        return .Some(size_update(cur, payload))
+    }
+    if kind == "block_event" {
+        let payload = jvalue(ev, "payload")
+        if jtext(payload, "block_id") != block_id { return .None }
+        if jtext(payload, "name") != "size_changed" { return .None }
+        let inner = jvalue(payload, "payload")
+        return .Some(size_update(cur, inner))
+    }
+    .None
+}
+
+/// A protocol reply line with no result.
+pub fn reply_line(id: u64) -> str {
+    "{\"type\":\"reply\",\"id\":$id}\n"
+}
+
+/// A protocol reply line carrying `result` JSON.
+pub fn reply_result_line(id: u64, result: str) -> str {
+    "{\"type\":\"reply\",\"id\":$id,\"result\":$result}\n"
+}
+
+/// An acknowledgement for one block.event.
+pub fn ack_line(block_id: str, seq: u64) -> str {
+    "{\"type\":\"ack\",\"block_id\":${quote_json(block_id)},\"seq\":$seq}\n"
+}
+
+/// The data endpoint from a hello line.
+pub fn hello_endpoint(v: std.json.Value) -> str {
+    jtext(v, "data_endpoint")
+}
+
+/// `REX_PLUGIN_PIPES` is `"FD_IN,FD_OUT"`. Returns `(read, write)` raw descriptors.
+pub fn parse_pipes(text: str) -> (u64, u64) {
+    let comma = text.find(",") ?? text.len()
+    let a = if comma < text.len() { parse_uint(text[..comma], 0u64) } else { 3u64 }
+    let b = if comma < text.len() { parse_uint(text[comma + 1u64..], 4u64) } else { 4u64 }
+    (a, b)
+}
+
+/// Parses unsigned decimal digits from a string, returning `fallback` when there are none.
+pub fn parse_uint(text: str, fallback: u64) -> u64 {
+    if text.len() == 0u64 { return fallback }
+    let n = 0u64
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { return fallback }
+        n = n * 10u64 + (b - 48u8).to_u64()
+    }
+    n
+}
+
+/// The token from `terminal.open`, decoded as the 16 bytes of the data-stream preamble.
+pub fn token_bytes(token: str) -> [u8; 16] {
+    let head: [u8; 16] = [0u8; 16]
+    let _ = std.enc.base64_decode_into(std.bytes.of_str(token).view_of(), .UrlNoPad, mut head[0..16u64]) catch { _ => 0u64 }
+    head
+}
+
+/// The JSON-lines welcome message that declares this plugin's creator, flavor and methods.
+pub fn welcome_json(creator: Creator) -> str {
+    let methods = ""
+    // Built-in methods every native block offers.
+    let entries = ["list_controls", "activate", "focus", "type", "key", "read"]
+    for e in entries {
+        let decl = builtin_method(e)
+        if !methods.is_empty() { methods.push(",") }
+        methods.push(quote_json(e))
+        methods.push(":")
+        methods.push(decl)
+    }
+    for a in creator.actions {
+        if !methods.is_empty() { methods.push(",") }
+        methods.push(quote_json(a.name))
+        methods.push(":")
+        let desc = quote_json(a.description)
+        let title = quote_json(a.title)
+        let name = quote_json(a.name)
+        methods.push("{\"description\":$desc,\"input_schema\":${action_schema(a)},\"action\":{\"title\":$title,\"description\":$desc},\"actions\":[{\"name\":$name,\"title\":$title,\"description\":$desc}]}")
+    }
+    let flavor_title = if creator.flavor_title.is_empty() { creator.title.clone() } else { creator.flavor_title.clone() }
+    let flavor_desc = if creator.flavor_description.is_empty() { creator.description.clone() } else { creator.flavor_description.clone() }
+    let out = "{\"type\":\"welcome\",\"api_revision\":69,\"version\":\"0.1.0\",\"creators\":[{\"name\":${quote_json(creator.name)},\"title\":${quote_json(creator.title)},\"description\":${quote_json(creator.description)},\"flavors\":[{\"name\":${quote_json(creator.flavor)},\"title\":${quote_json(flavor_title)},\"description\":${quote_json(flavor_desc)},\"ui\":[\"terminal\"],\"bound_actions\":true}],\"api\":{\"methods\":{$methods}}}]}\n"
+    out
+}
+
+fn builtin_method(name: str) -> str {
+    let desc = match name {
+        "list_controls" => "List the interactive controls in the block's accessibility tree, with ids and bounds."
+        "activate" => "Activate a control by the id from list_controls."
+        "focus" => "Move keyboard focus to a control by the id from list_controls."
+        "type" => "Type text into the focused text field."
+        "key" => "Send a key press to the block (enter, tab, escape, backspace, space, arrows, home, end, page_up, page_down)."
+        "read" => "Read the block's declared data sources, with optional filter, offset and limit."
+        _ => ""
+    }
+    let schema = match name {
+        "list_controls" => "{\"type\":\"object\",\"additionalProperties\":false}"
+        "activate" | "focus" => "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"A control id from list_controls.\"}},\"required\":[\"id\"],\"additionalProperties\":false}"
+        "type" => "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"],\"additionalProperties\":false}"
+        "key" => "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}},\"required\":[\"key\"],\"additionalProperties\":false}"
+        "read" => "{\"type\":\"object\",\"properties\":{\"source\":{\"type\":\"string\"},\"filter\":{\"type\":\"string\"},\"offset\":{\"type\":\"integer\"},\"limit\":{\"type\":\"integer\"}},\"required\":[\"source\"],\"additionalProperties\":false}"
+        _ => "{\"type\":\"object\"}"
+    }
+    "{\"description\":${quote_json(desc)},\"input_schema\":$schema}"
+}

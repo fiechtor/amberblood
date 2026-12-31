@@ -25,6 +25,8 @@ Blood is pre-alpha and changes often, so check its own docs rather than memory: 
 | `rexkit/lua.blood` | The generated `init.lua` and `block.lua` (the renderer), `install` and `uninstall` |
 | `rexkit/frame.blood` | `Frame` and `DrawOp` for the display-only canvas, and text helpers |
 | `rexkit/*_tests.blood` | Tests |
+| `rexkit-native/` | Package `rexkit_native`: a Rex plugin that draws native Blood UI as images. See `docs/native-ui.md`. |
+| `examples/native/` | The example for `rexkit-native` |
 | `examples/counter/` | The smallest block, as its own package (listed in `workspace.blood`) |
 | `examples/bloodpool/` | A larger block: a projects browser over files and Git |
 | `examples/pi-sessions/` | pi sessions and their subagents. Test with made-up sessions: real ones never go in the repo |

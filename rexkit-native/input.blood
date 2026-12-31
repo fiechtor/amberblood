@@ -1,0 +1,323 @@
+/// Framed input from Rex's data socket and the terminal (VT) input inside the frames.
+namespace rexkit_native
+
+/// Decoder for the data socket's input frames: `[u8 kind][u32 BE length][payload]`. Kind 1 is
+/// terminal input. Only Rex to plugin is framed; the plugin writes plain VT bytes back.
+pub struct FrameBuffer {
+    buf: Vec<u8> = []
+}
+
+pub fn FrameBuffer.clear(mut f: FrameBuffer) {
+    f.buf.clear()
+}
+
+/// Bytes still waiting for the rest of a frame.
+pub fn FrameBuffer.held(f: FrameBuffer) -> u64 {
+    f.buf.len()
+}
+
+pub fn FrameBuffer.push(mut f: FrameBuffer, bytes: [u8]) {
+    for b in bytes {
+        f.buf.push(b)
+    }
+}
+
+/// Removes and returns the next complete frame, or `.None` when more bytes are needed. A length
+/// past 16 MiB means the stream is out of step, so the buffer is dropped.
+pub fn FrameBuffer.next(mut f: FrameBuffer) -> Option<(u8, Vec<u8>)> {
+    let n = f.buf.len()
+    if n < 5u64 { return .None }
+    let kind = f.buf[0]
+    let len: u64 = (f.buf[1].to_u64() << 24)
+        | (f.buf[2].to_u64() << 16)
+        | (f.buf[3].to_u64() << 8)
+        | f.buf[4].to_u64()
+    if len > 16777216u64 {
+        f.buf.clear()
+        return .None
+    }
+    let end = 5u64 + len
+    if end > n { return .None }
+    let payload = Vec.with_capacity(len)
+    for i in 5u64..end { payload.push(f.buf[i]) }
+    let rest = Vec.with_capacity(n - end)
+    for i in end..n { rest.push(f.buf[i]) }
+    f.buf = move rest
+    .Some((kind, move payload))
+}
+
+/// One input event decoded from VT bytes.
+@derive(Copy, Eq)
+pub enum VtEvent {
+    Move { x: u64, y: u64 }
+    Down { x: u64, y: u64, button: u8 }
+    Up { x: u64, y: u64, button: u8 }
+    Wheel { x: u64, y: u64, up: bool }
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Char { ch: u32, mods: ui.Mods }
+}
+
+/// Parses VT input sequences and text, keeping incomplete escape sequences between feeds.
+pub struct VtParser {
+    buf: Vec<u8> = []
+}
+
+fn utf8_len(b: u8) -> u64 {
+    if b < 128u8 { 1u64 }
+    else if (b & 0xe0u8) == 0xc0u8 { 2u64 }
+    else if (b & 0xf0u8) == 0xe0u8 { 3u64 }
+    else if (b & 0xf8u8) == 0xf0u8 { 4u64 }
+    else { 0u64 }
+}
+
+fn utf8_scalar(buf: Vec<u8>, at: u64, len: u64) -> u32 {
+    if len == 1u64 { return buf[at].to_u32() }
+    if len == 2u64 {
+        let b0 = buf[at].to_u32()
+        let b1 = buf[at + 1u64].to_u32()
+        return ((b0 & 31u32) << 6) | (b1 & 63u32)
+    }
+    if len == 3u64 {
+        let b0 = buf[at].to_u32()
+        let b1 = buf[at + 1u64].to_u32()
+        let b2 = buf[at + 2u64].to_u32()
+        return ((b0 & 15u32) << 12) | ((b1 & 63u32) << 6) | (b2 & 63u32)
+    }
+    let b0 = buf[at].to_u32()
+    let b1 = buf[at + 1u64].to_u32()
+    let b2 = buf[at + 2u64].to_u32()
+    let b3 = buf[at + 3u64].to_u32()
+    ((b0 & 7u32) << 18) | ((b1 & 63u32) << 12) | ((b2 & 63u32) << 6) | (b3 & 63u32)
+}
+
+fn uint_range(buf: Vec<u8>, start: u64, end: u64) -> (u64, u64) {
+    let v = 0u64
+    let i = start
+    while i < end {
+        let c = buf[i]
+        if c < 48u8 || c > 57u8 { break }
+        v = v * 10u64 + (c - 48u8).to_u64()
+        i += 1u64
+    }
+    (v, i)
+}
+
+fn finish_key(mut out: Vec<VtEvent>, key: ui.KeyIn, mods: ui.Mods) {
+    out.push(VtEvent.Key { key: key, mods: mods })
+}
+
+fn key_for_tilde(code: u64) -> Option<ui.KeyIn> {
+    match code {
+        1u64 | 7u64 => .Some(ui.KeyIn.Home)
+        2u64 => .Some(ui.KeyIn.Insert)
+        3u64 => .Some(ui.KeyIn.Delete)
+        4u64 | 8u64 => .Some(ui.KeyIn.End)
+        5u64 => .Some(ui.KeyIn.PageUp)
+        6u64 => .Some(ui.KeyIn.PageDown)
+        11u64 => .Some(ui.KeyIn.F { n: 1u8 })
+        12u64 => .Some(ui.KeyIn.F { n: 2u8 })
+        13u64 => .Some(ui.KeyIn.F { n: 3u8 })
+        14u64 => .Some(ui.KeyIn.F { n: 4u8 })
+        15u64 => .Some(ui.KeyIn.F { n: 5u8 })
+        17u64 => .Some(ui.KeyIn.F { n: 6u8 })
+        18u64 => .Some(ui.KeyIn.F { n: 7u8 })
+        19u64 => .Some(ui.KeyIn.F { n: 8u8 })
+        20u64 => .Some(ui.KeyIn.F { n: 9u8 })
+        21u64 => .Some(ui.KeyIn.F { n: 10u8 })
+        23u64 => .Some(ui.KeyIn.F { n: 11u8 })
+        24u64 => .Some(ui.KeyIn.F { n: 12u8 })
+        _ => .None
+    }
+}
+
+fn parse_csi(buf: Vec<u8>, start: u64, end: u64, final: u8, mut out: Vec<VtEvent>) {
+    if start >= end {
+        let m = ui.Mods {}
+        match final {
+            65u8 => finish_key(mut out, ui.KeyIn.Up, m)
+            66u8 => finish_key(mut out, ui.KeyIn.Down, m)
+            67u8 => finish_key(mut out, ui.KeyIn.Right, m)
+            68u8 => finish_key(mut out, ui.KeyIn.Left, m)
+            72u8 => finish_key(mut out, ui.KeyIn.Home, m)
+            70u8 => finish_key(mut out, ui.KeyIn.End, m)
+            90u8 => finish_key(mut out, ui.KeyIn.Tab, ui.Mods { shift: true })
+            _ => {}
+        }
+        return
+    }
+    if buf[start] == 60u8 && (final == 77u8 || final == 109u8) {
+        let (b, at1) = uint_range(buf, start + 1u64, end)
+        if at1 >= end { return }
+        let (x, at2) = uint_range(buf, at1 + 1u64, end)
+        if at2 >= end { return }
+        let (y, _) = uint_range(buf, at2 + 1u64, end)
+        let low = b & 3u64
+        let is_wheel = (b & 64u64) != 0u64
+        let is_motion = (b & 32u64) != 0u64 && !is_wheel
+        if is_wheel {
+            if low == 0u64 { out.push(VtEvent.Wheel { x: x, y: y, up: true }) }
+            else if low == 1u64 { out.push(VtEvent.Wheel { x: x, y: y, up: false }) }
+            return
+        }
+        if is_motion {
+            out.push(VtEvent.Move { x: x, y: y })
+            return
+        }
+        if final == 109u8 {
+            out.push(VtEvent.Up { x: x, y: y, button: low.to_u8() })
+        } else {
+            out.push(VtEvent.Down { x: x, y: y, button: low.to_u8() })
+        }
+        return
+    }
+    // Parameterised keys: "[A" or "[1;5A" and "[3~".
+    let (code, at) = uint_range(buf, start, end)
+    let m = ui.Mods {}
+    if final == 126u8 {
+        if key_for_tilde(code) is .Some(k) { finish_key(mut out, k, m) }
+        return
+    }
+    match final {
+        65u8 => finish_key(mut out, ui.KeyIn.Up, m)
+        66u8 => finish_key(mut out, ui.KeyIn.Down, m)
+        67u8 => finish_key(mut out, ui.KeyIn.Right, m)
+        68u8 => finish_key(mut out, ui.KeyIn.Left, m)
+        72u8 => finish_key(mut out, ui.KeyIn.Home, m)
+        70u8 => finish_key(mut out, ui.KeyIn.End, m)
+        90u8 => finish_key(mut out, ui.KeyIn.Tab, ui.Mods { shift: true })
+        _ => { let _ = at }
+    }
+}
+
+fn find_after(buf: Vec<u8>, start: u64, end: u64, needle: u8) -> u64 {
+    let i = start
+    while i < end {
+        if buf[i] == needle { return i }
+        i += 1u64
+    }
+    end
+}
+
+/// Appends all complete events from the new bytes. An incomplete trailing sequence is kept for the
+/// next call. `finish_frame` resolves a lone trailing ESC (a plain Escape key press).
+pub fn VtParser.feed(mut p: VtParser, bytes: [u8], mut out: Vec<VtEvent>) {
+    for b in bytes { p.buf.push(b) }
+    let n = p.buf.len()
+    let i = 0u64
+    while i < n {
+        let b = p.buf[i]
+        if b == 27u8 {
+            if i + 1u64 >= n { break }
+            let next = p.buf[i + 1u64]
+            if next == 91u8 {
+                let j = i + 2u64
+                let found = false
+                while j < n {
+                    let c = p.buf[j]
+                    if c >= 64u8 && c <= 126u8 { found = true; break }
+                    j += 1u64
+                }
+                if !found { break }
+                parse_csi(p.buf, i + 2u64, j, p.buf[j], mut out)
+                i = j + 1u64
+            } else if next == 79u8 {
+                if i + 2u64 >= n { break }
+                let c = p.buf[i + 2u64]
+                let m = ui.Mods {}
+                match c {
+                    65u8 => finish_key(mut out, ui.KeyIn.Up, m)
+                    66u8 => finish_key(mut out, ui.KeyIn.Down, m)
+                    67u8 => finish_key(mut out, ui.KeyIn.Right, m)
+                    68u8 => finish_key(mut out, ui.KeyIn.Left, m)
+                    72u8 => finish_key(mut out, ui.KeyIn.Home, m)
+                    70u8 => finish_key(mut out, ui.KeyIn.End, m)
+                    80u8 => finish_key(mut out, ui.KeyIn.F { n: 1u8 }, m)
+                    81u8 => finish_key(mut out, ui.KeyIn.F { n: 2u8 }, m)
+                    82u8 => finish_key(mut out, ui.KeyIn.F { n: 3u8 }, m)
+                    83u8 => finish_key(mut out, ui.KeyIn.F { n: 4u8 }, m)
+                    _ => {}
+                }
+                i += 3u64
+            } else if next == 95u8 {
+                // APC (kitty graphics replies): ends at ESC \.
+                let j = i + 2u64
+                let end = n
+                while j + 1u64 < n {
+                    if p.buf[j] == 27u8 && p.buf[j + 1u64] == 92u8 { end = j; break }
+                    j += 1u64
+                }
+                if end == n { break }
+                i = end + 2u64
+            } else if next == 93u8 {
+                // OSC: ends at BEL or ESC \.
+                let j = i + 2u64
+                let end = n
+                while j < n {
+                    if p.buf[j] == 7u8 { end = j; break }
+                    if p.buf[j] == 27u8 && j + 1u64 < n && p.buf[j + 1u64] == 92u8 { end = j; break }
+                    j += 1u64
+                }
+                if end == n { break }
+                i = if p.buf[end] == 27u8 { end + 2u64 } else { end + 1u64 }
+            } else {
+                let m = ui.Mods { opt: true }
+                if next >= 32u8 && next < 127u8 {
+                    out.push(VtEvent.Char { ch: next.to_u32(), mods: m })
+                    i += 2u64
+                } else {
+                    i += 1u64
+                }
+            }
+        } else if b == 13u8 || b == 10u8 {
+            finish_key(mut out, ui.KeyIn.Enter, ui.Mods {})
+            i += 1u64
+        } else if b == 9u8 {
+            finish_key(mut out, ui.KeyIn.Tab, ui.Mods {})
+            i += 1u64
+        } else if b == 8u8 || b == 127u8 {
+            finish_key(mut out, ui.KeyIn.Backspace, ui.Mods {})
+            i += 1u64
+        } else if b == 32u8 {
+            finish_key(mut out, ui.KeyIn.Space, ui.Mods {})
+            i += 1u64
+        } else if b >= 1u8 && b <= 26u8 {
+            out.push(VtEvent.Char { ch: 96u32 + b.to_u32(), mods: ui.Mods { ctrl: true } })
+            i += 1u64
+        } else if b < 32u8 {
+            i += 1u64
+        } else {
+            let len = utf8_len(b)
+            if len == 0u64 { i += 1u64; continue }
+            if i + len > n { break }
+            let ch = utf8_scalar(p.buf, i, len)
+            out.push(VtEvent.Char { ch: ch, mods: ui.Mods {} })
+            i += len
+        }
+    }
+    if i > 0u64 {
+        if i >= n {
+            p.buf.clear()
+        } else {
+            let rest = Vec.with_capacity(n - i)
+            let k = i
+            while k < n {
+                rest.push(p.buf[k])
+                k += 1u64
+            }
+            p.buf = move rest
+        }
+    }
+}
+
+/// Drops any buffered bytes (used when a new data stream opens).
+pub fn VtParser.clear(mut p: VtParser) {
+    p.buf.clear()
+}
+
+/// Resolves a lone ESC at the end of a complete frame as the Escape key.
+pub fn VtParser.finish_frame(mut p: VtParser, mut out: Vec<VtEvent>) {
+    if p.buf.len() == 1u64 && p.buf[0] == 27u8 {
+        finish_key(mut out, ui.KeyIn.Escape, ui.Mods {})
+        p.buf.clear()
+    }
+}

@@ -1,0 +1,78 @@
+/// The dashboard's data and commands. Everything a person can do is a `Command`, and every
+/// `Command` is also a declared Rex action.
+namespace dashboard
+
+pub struct Row {
+    pub id: str
+    pub path: str
+    pub title: str
+    pub folder: str
+    pub day: str
+    pub cost_micro: u64 = 0
+    pub messages: u64 = 0
+    pub subagent: bool = false
+}
+
+/// What a person or a script can ask for.
+pub enum Command {
+    Search(str)
+    Days(u64)
+    Sort(u64)
+    Select(str)
+    Resume(str)
+    Refresh
+}
+
+/// A command's action name. Matching every variant keeps a new one from going without an action.
+pub fn action_of(c: Command) -> str {
+    match c {
+        .Search(_) => "search"
+        .Days(_) => "days"
+        .Sort(_) => "sort"
+        .Select(_) => "select"
+        .Resume(_) => "resume"
+        .Refresh => "refresh"
+    }
+}
+
+/// The ranges offered, in days that had a session. 0 is all of them.
+pub fn range_of(tab: u64) -> u64 { if tab == 0 { 7 } else if tab == 1 { 30 } else { 0 } }
+
+/// The distinct days with sessions, newest first.
+pub fn days_of(rows: Vec<Row>) -> Vec<str> {
+    let days: Vec<str> = []
+    for r in rows {
+        if r.day.is_empty() { continue }
+        let at = 0
+        while at < days.len() && days[at] > r.day { at += 1 }
+        if at < days.len() && days[at] == r.day { continue }
+        let next: Vec<str> = []
+        for i in 0..at { next.push(days[i].clone()) }
+        next.push(r.day.clone())
+        for i in at..days.len() { next.push(days[i].clone()) }
+        days = move next
+    }
+    days
+}
+
+/// The oldest day inside the range, or `""` for no limit.
+pub fn cutoff(rows: Vec<Row>, range: u64) -> str {
+    let days = days_of(rows)
+    if range == 0 || days.len() <= range { return "" }
+    days[range - 1].clone()
+}
+
+pub fn matches(r: Row, query: str, since: str) -> bool {
+    if !since.is_empty() && r.day < since { return false }
+    let q = query.lower()
+    q.is_empty() || r.title.lower().contains(q) || r.folder.lower().contains(q)
+}
+
+/// Dollars with two decimals.
+pub fn money(micro: u64) -> str {
+    let cents = (micro + 5000) / 10000
+    let rest = cents % 100
+    let out = "$".clone()
+    out.push("${cents / 100}.${if rest < 10 { "0" } else { "" }}$rest")
+    out
+}

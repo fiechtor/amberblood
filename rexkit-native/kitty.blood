@@ -1,0 +1,62 @@
+/// Converting rendered pixels to kitty-graphics commands for the block's terminal stream.
+namespace rexkit_native
+
+/// Converts tight BGRA8 pixels to tight RGB8 bytes.
+pub fn bgra_to_rgb(px: [u8], mut out: Vec<u8>) {
+    out.clear()
+    if px.len == 0u64 { return }
+    out.reserve(px.len / 4u64 * 3u64)
+    let p = 0u64
+    while p + 3u64 < px.len {
+        out.push(px[p + 2u64])
+        out.push(px[p + 1u64])
+        out.push(px[p])
+        p += 4u64
+    }
+}
+
+fn kitty_keys(w: u64, h: u64, cols: u64, rows: u64, compressed: bool) -> str {
+    let keys = "a=T,f=24,s=$w,v=$h,c=$cols,r=$rows,i=1,p=1,C=1,q=2"
+    if compressed { keys.push(",o=z") }
+    keys
+}
+
+fn emit_b64(b64: str, w: u64, h: u64, cols: u64, rows: u64, compressed: bool) -> str {
+    let out = ""
+    out.push("\x1b[?2026h")
+    out.push("\x1b[H")
+    let keys = kitty_keys(w, h, cols, rows, compressed)
+    let chunk = 4096u64
+    let at = 0u64
+    let first = true
+    while at < b64.len() {
+        let end = if at + chunk < b64.len() { at + chunk } else { b64.len() }
+        let more = if end < b64.len() { 1u64 } else { 0u64 }
+        if first {
+            out.push("\x1b_G${keys},m=${more};")
+            first = false
+        } else {
+            out.push("\x1b_Gm=${more};")
+        }
+        out.push(b64[at..end])
+        out.push("\x1b\\")
+        at = end
+    }
+    out.push("\x1b[?2026l")
+    out
+}
+
+/// Encodes an RGB frame as kitty graphics commands. When `allow_compress` is true and zlib makes
+/// the payload smaller, the data is sent with `o=z`; otherwise it is sent as raw `f=24` RGB.
+pub fn encode_image(rgb: [u8], w: u64, h: u64, cols: u64, rows: u64, allow_compress: bool) -> str {
+    if w == 0u64 || h == 0u64 || rgb.len == 0u64 { return "" }
+    if allow_compress {
+        let z = std.compress.deflate.deflate_zlib(rgb)
+        if z.len() > 0u64 && z.len() < rgb.len() {
+            let b64 = std.enc.base64_str(z.view_of(), .Standard)
+            return emit_b64(b64, w, h, cols, rows, true)
+        }
+    }
+    let b64 = std.enc.base64_str(rgb, .Standard)
+    emit_b64(b64, w, h, cols, rows, false)
+}
