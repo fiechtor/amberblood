@@ -1,9 +1,9 @@
-# rexkit-blood
+# amberblood
 
-[![CI](https://github.com/fiechtor/rexkit-blood/actions/workflows/ci.yml/badge.svg)](https://github.com/fiechtor/rexkit-blood/actions/workflows/ci.yml)
+[![CI](https://github.com/fiechtor/amberblood/actions/workflows/ci.yml/badge.svg)](https://github.com/fiechtor/amberblood/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Write [Rex](https://www.superlogical.com/rex) blocks in [Blood](https://github.com/anomalyco/blood). A Blood port of the core of [RexKit](https://github.com/ZBGC/rexkit)'s `rexkit-block` crate (see `LICENSE`).
+Write [Rex](https://www.superlogical.com/rex) blocks in [Blood](https://github.com/anomalyco/blood). Inspired by [RexKit](https://github.com/ZBGC/rexkit), with parts adapted from its `rexkit-block` crate (see `LICENSE`).
 
 A block is a pane in Rex that is not a terminal. This is a community project, made neither by Superlogical nor by the Blood authors. It is early: Blood is pre-alpha, and names here can still change.
 
@@ -52,7 +52,7 @@ rex block new dev.rexkit.counter.pane
 In your package, add the library at a commit. It runs programs, reads and writes files and the environment, and uses standard input and output, so Blood asks you to grant those:
 
 ```sh
-blood pkg add github:fiechtor/rexkit-blood@<commit-sha> --path rexkit --caps Env,Fs,Process,Stdio
+blood pkg add github:fiechtor/amberblood@<commit-sha> --path rexkit --caps Env,Fs,Process,Stdio
 ```
 
 `<commit-sha>` is the full 40-character hash. There are no release tags yet.
@@ -81,7 +81,7 @@ On a key press or click, `view.context` fills arguments such as the selected ite
 - `read` arguments come from anyone who can reach the block. Check paths, and never pass a value to a program where it could be read as an option.
 - `read` shows what is in the files, secrets included, to whoever can call it.
 
-## Not ported
+## Not covered
 
 Agent status, messages between blocks, background tasks and the server API crates. There are no timers, and no buttons, tables, progress bars or forms.
 

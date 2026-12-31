@@ -1,4 +1,4 @@
-/// The Lua plugin that connects Rex to a block program. Ported from RexKit's `lua_gen.rs`
+/// The Lua plugin that connects Rex to a block program. Adapted from RexKit's `lua_gen.rs`
 /// (MIT, Copyright (c) 2026 ZBGC).
 namespace rexkit
 
