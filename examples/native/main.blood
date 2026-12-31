@@ -1,0 +1,218 @@
+/// Prototype: a Rex block drawn with native Blood UI. This program is the Rex plugin itself:
+/// JSON lines on REX_PLUGIN_PIPES, a Unix socket for the screen, and frames sent as kitty images.
+/// The protocol is undocumented; it was captured from Rex 1.1.0-preview.4 (api revision 69).
+namespace native
+
+@derive(Copy, Eq) pub enum Msg { Add, Flip }
+pub struct St { n: u64 = 0u64, flip: bool = false }
+
+fn draw(s: St, mut v: ui.View<Msg>) {
+    let wide = v.vp().w > 500.0
+    v.col("root", ui.Box { gap: 12.0 }) { mut v =>
+        v.label(if wide { "Native Blood UI in Rex: WIDE layout" } else { "narrow layout" })
+        v.label(if s.n == 0u64 { "not clicked" } else if s.n == 1u64 { "clicked once" } else { "clicked more than once" })
+        v.button("add", "Add one", Msg.Add)
+        ui.kit.switch(mut v, "sw", "A native switch", s.flip, Msg.Flip, .Dark)
+    }
+}
+
+fn on(mut s: St, move msg: Msg, mut _c: ui.Cmds<Msg>) {
+    match move msg { Msg.Add => s.n += 1u64, Msg.Flip => s.flip = !s.flip }
+}
+
+fn after(line: str, pat: str) -> u64 {
+    let i = line.find(pat) ?? line.len()
+    if i < line.len() { i + pat.len() } else { line.len() }
+}
+
+fn num(line: str, at: u64) -> u64 {
+    let i = at
+    let n = 0u64
+    while i < line.len() && line.byte(i) >= 48u8 && line.byte(i) <= 57u8 { n = n * 10u64 + (line.byte(i) - 48u8).to_u64(); i += 1u64 }
+    n
+}
+
+fn until(line: str, at: u64, stop: str) -> str {
+    let rest = line[at..]
+    let e = rest.find(stop) ?? rest.len()
+    "${rest[..e]}"
+}
+
+fn put(raw: i32, bytes: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.from_raw(raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    std.os.write_all(fd, bytes)?
+}
+
+fn say(fd: i32, s: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let b = std.bytes.of_str(s)
+    put(fd, b.view_of())?
+}
+
+fn main() -> u8 needs { std.sys.Env } {
+    let env = std.sys.Env.var_non_empty("REX_PLUGIN_PIPES")
+    let pipes = match env { .Some(v) => v, .None => "3,4" }
+    let rin = num(pipes, 0u64)
+    let rout = num(pipes, after(pipes, ","))
+    provide { ui.WindowHost, std.os.Libc } {
+        let _ = try { serve(rin, rout)? } catch { std.os.Errno { .. } => {} }
+    }
+    0u8
+}
+
+fn serve(rin: u64, rout: u64) needs { ui.WindowHost, std.os.Libc } fails { std.os.Errno } {
+    let from = std.os.from_raw(rin.to_i32())
+    defer { let _ = std.os.into_raw(move from) }
+    let to = rout.to_i32()
+    let pending = ""
+    let endpoint = ""
+    let st = St {}
+    let cols = 80u64
+    let rows = 24u64
+    let cw = 8u64
+    let ch = 16u64
+    let buf: [u8; 8192] = [0u8; 8192]
+    let data: Option<i32> = .None
+    loop {
+        let fds = std.os.poll_batch(rin.to_i32(), std.os.POLLIN)
+        let count = 1u64
+        if data is .Some(d) { fds.items[1] = std.os.PollFd { fd: d, events: std.os.POLLIN, revents: 0i16 }; count = 2u64 }
+        let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(count), -1)?
+        if count == 2u64 && fds.items[1].revents != 0i16 {
+            if data is .Some(d) {
+                let got = recv(d, mut buf[0..8192u64])?
+                if got == 0u64 { data = .None }
+                let txt: Vec<u8> = Vec.with_capacity(got)
+                let k = 0u64
+                while k < got { txt.push(if buf[k] == 27u8 { 94u8 } else if buf[k] >= 32u8 && buf[k] < 127u8 { buf[k] } else { 46u8 }); k += 1u64 }
+                let text = std.text.from_utf8(txt) catch { _ => "" }
+                let at = after(text, "^[<0;")
+                if at < text.len() && (text.find("M") ?? text.len()) < text.len() {
+                    let x = num(text, at)
+                    let after_x = at + (text[at..].find(";") ?? 0u64) + 1u64
+                    let y = num(text, after_x)
+                    click(mut st, x, y, cols * cw, rows * ch, ch)
+                    paint(d, st, cols * cw, rows * ch, ch)?
+                }
+            }
+        }
+        if fds.items[0].revents == 0i16 { continue }
+        let n = from.read(mut buf[0..8192u64])?
+        if n == 0u64 { break }
+        let chunk: Vec<u8> = Vec.with_capacity(n)
+        let j = 0u64
+        while j < n { chunk.push(buf[j]); j += 1u64 }
+        pending.push(std.text.from_utf8(chunk) catch { _ => "" })
+        loop {
+            let nl = pending.find("\n") ?? pending.len()
+            if nl >= pending.len() { break }
+            let line = "${pending[..nl]}"
+            pending = "${pending[nl + 1u64..]}"
+            let id = num(line, after(line, "\"id\":"))
+            let kind = until(line, after(line, "{\"type\":\""), "\"")
+            if kind == "hello" {
+                endpoint = until(line, after(line, "\"data_endpoint\":\""), "\"")
+                say(to, "{\"type\":\"welcome\",\"api_revision\":69,\"version\":\"v0\",\"creators\":[{\"name\":\"dev.rexkit.native\",\"title\":\"Blood\",\"description\":\"native\",\"flavors\":[{\"name\":\"pane\",\"title\":\"Blood\",\"description\":\"native\",\"ui\":[\"terminal\"],\"bound_actions\":true}],\"api\":{\"methods\":{\"add\":{\"description\":\"press Add one\"},\"flip\":{\"description\":\"toggle the switch\"}}}}]}\n")?
+            } else if kind == "block.create" || kind == "ping" || kind == "block.snapshot" {
+                say(to, "{\"type\":\"reply\",\"id\":${id}}\n")?
+            } else if kind == "block.event" {
+                let seq = num(line, after(line, "\"seq\":"))
+                let bid = until(line, after(line, "\"block_id\":\""), "\"")
+                say(to, "{\"type\":\"ack\",\"block_id\":\"${bid}\",\"seq\":${seq}}\n")?
+                // A client's size for this block arrives as an event, not as terminal.resize.
+                let subject = until(line, after(line, "\"payload\":{\"block_id\":\""), "\"")
+                if subject == bid && until(line, after(line, "\"name\":\""), "\"") == "size_changed" {
+                    cols = num(line, after(line, "\"columns\":"))
+                    rows = num(line, after(line, "\"rows\":"))
+                    cw = num(line, after(line, "\"cell_width_px\":"))
+                    ch = num(line, after(line, "\"cell_height_px\":"))
+                    if data is .Some(d) { say(d, "\x1b[2J")?; paint(d, st, cols * cw, rows * ch, ch)? }
+                }
+            } else if kind == "block.call" {
+                let m = until(line, after(line, "\"method\":\""), "\"")
+                if m == "flip" { st.flip = !st.flip } else { st.n += 1u64 }
+                if data is .Some(d) { paint(d, st, cols * cw, rows * ch, ch)? }
+                say(to, "{\"type\":\"reply\",\"id\":${id},\"result\":{\"n\":${st.n},\"flip\":${st.flip}}}\n")?
+            } else if kind == "terminal.open" || kind == "terminal.resize" {
+                cols = num(line, after(line, "\"columns\":"))
+                rows = num(line, after(line, "\"rows\":"))
+                cw = num(line, after(line, "\"cell_width\":"))
+                ch = num(line, after(line, "\"cell_height\":"))
+                if kind == "terminal.open" {
+                    let fd = std.os.into_raw(std.os.unix_connect(endpoint)?)
+                    let token = until(line, after(line, "\"token\":\""), "\"")
+                    let head: [u8; 17] = [1u8; 17]
+                    let _ = std.enc.base64_decode_into(std.bytes.of_str(token).view_of(), .UrlNoPad, mut head[1..17u64]) catch { _ => 0u64 }
+                    put(fd, head[0..17u64])?
+                    say(fd, "\x1b[?1049h\x1b[?25l\x1b[?1003;1006;1016h\x1b[2J")?
+                    data = .Some(fd)
+                }
+                say(to, "{\"type\":\"reply\",\"id\":${id}}\n")?
+                if data is .Some(d) { paint(d, st, cols * cw, rows * ch, ch)? }
+            }
+        }
+    }
+}
+
+fn paint(fd: i32, st: St, wpx: u64, hpx: u64, cell_h: u64) needs { ui.WindowHost, std.os.Libc } fails { std.os.Errno } {
+    let two = cell_h >= 24u64
+    let wpt = if two { wpx / 2u64 } else { wpx }
+    let hpt = if two { hpx / 2u64 } else { hpx }
+    let sh = ui.Window.open(wpt.to_f32(), hpt.to_f32(), "rex", .Dark, .Headless { scale: if two { .Retina2x } else { .Scale1x } })
+    defer sh.close()
+    let w = ui.Scene.open<Msg>(64u64, wpt.to_f32(), hpt.to_f32())
+    defer w.close()
+    let k = w.step_host_text_with(st, mut sh, sh.host_text(), draw)
+    let _ = sh.flush_offscreen(w.slab.v.decl.bytes.view_of(), k, false)
+    let size = sh.pixel_size()
+    let total = size.byte_len()
+    let px: Vec<u8> = Vec.with_capacity(total)
+    let i = 0u64
+    while i < total { px.push(0u8); i += 1u64 }
+    let got = sh.read_pixels(mut px[0..total])
+    let rgb: Vec<u8> = Vec.with_capacity(total / 4u64 * 3u64)
+    let p = 0u64
+    while p + 3u64 < got {
+        rgb.push(px[p + 2u64]); rgb.push(px[p + 1u64]); rgb.push(px[p])
+        p += 4u64
+    }
+    let b64 = std.enc.base64_str(rgb.view_of(), .Standard)
+    let out = "\x1b[?2026h\x1b[H"
+    let at = 0u64
+    while at < b64.len() {
+        let end = if at + 4096u64 < b64.len() { at + 4096u64 } else { b64.len() }
+        let more = if end < b64.len() { 1u64 } else { 0u64 }
+        if at == 0u64 { out.push("\x1b_Ga=T,f=24,s=${size.w},v=${size.h},i=1,p=1,C=1,m=${more};") } else { out.push("\x1b_Gm=${more};") }
+        out.push(b64[at..end])
+        out.push("\x1b\\")
+        at = end
+    }
+    out.push("\x1b[?2026l")
+    say(fd, out)?
+}
+
+fn recv(raw: i32, mut buf: [u8]) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.from_raw(raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    fd.read(mut buf)?
+}
+
+fn click(mut st: St, px: u64, py: u64, wpx: u64, hpx: u64, cell_h: u64) needs { ui.WindowHost } {
+    let two = cell_h >= 24u64
+    let wpt = if two { wpx / 2u64 } else { wpx }
+    let hpt = if two { hpx / 2u64 } else { hpx }
+    let x = (if two { px / 2u64 } else { px }).to_f32()
+    let y = (if two { py / 2u64 } else { py }).to_f32()
+    let sh = ui.Window.open(wpt.to_f32(), hpt.to_f32(), "rex", .Dark, .Headless { scale: .Scale1x })
+    defer sh.close()
+    let w = ui.Scene.open<Msg>(64u64, wpt.to_f32(), hpt.to_f32())
+    defer w.close()
+    let _ = w.step_host_text_with(st, mut sh, sh.host_text(), draw)
+    w.input_with(mut st, ui.Input.Down { x: x, y: y }, draw, on2)
+    w.input_with(mut st, ui.Input.Up { x: x, y: y }, draw, on2)
+}
+
+fn on2(mut s: St, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { Msg.Add => s.n += 1u64, Msg.Flip => s.flip = !s.flip }
+    c
+}
