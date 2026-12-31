@@ -5,5 +5,6 @@
 - Write Rex blocks in Blood: a plugin generator, `install` and `uninstall`, ported from RexKit's `rexkit-block`.
 - Declared actions: each is a key, a Rex method and an event. Every block has `ui` and `read`.
 - A view description drawn with Rex's components: lists, tabs, search, fields, documents, key hints, prompts and a choice list.
+- Markdown documents are rendered: headings, emphasis, inline code, links, lists, quotes, code blocks and tables, reflowed to the block's width.
 - A counter example, a projects browser sample (`examples/bloodpool`), and a guide to declarative blocks.
 - A sample that browses pi sessions and their pi-subagents runs (`examples/pi-sessions`).

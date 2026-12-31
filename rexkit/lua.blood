@@ -308,44 +308,351 @@ local function draw_list(block, r, list)
   }
 end
 
--- Rex's text view takes no styles, so documents are drawn here, with Rex's wrapping.
-local function line_tone(kind, line)
-  if kind == "diff" then
-    if line:match("^%+%+%+") or line:match("^%-%-%-") or line:match("^diff ") or line:match("^index ") then return BOLD end
-    if line:sub(1, 1) == "+" then return TONES.good end
-    if line:sub(1, 1) == "-" then return TONES.bad end
-    if line:sub(1, 2) == "@@" then return TONES.accent end
-  elseif kind == "markdown" then
-    if line:match("^#+%s") then return BOLD end
-    if line:match("^>") then return TONES.muted end
-    if line:match("^```") then return TONES.muted end
+-- Rex's text view takes no styles, so documents are drawn here. A drawn row is a list of
+-- { text, style } pieces.
+local STYLES = {}
+local function styled(a)
+  local key = table.concat({ a.bold and 'b' or '', a.italic and 'i' or '', a.underline and 'u' or '', a.dim and 'd' or '', a.fg or '' }, '.')
+  if key == '....' then return nil end
+  STYLES[key] = STYLES[key] or tui.style{ bold = a.bold, italic = a.italic, underline = a.underline, dim = a.dim, fg = a.fg }
+  return STYLES[key]
+end
+
+local function with(a, more)
+  local out = {}
+  for k, v in pairs(a) do out[k] = v end
+  for k, v in pairs(more) do out[k] = v end
+  return out
+end
+
+local function is_word(c) return c:match('^[%w]') ~= nil end
+
+-- Where the next `mark` closes a span that opened just before `from`.
+local function closing(text, mark, from)
+  local at = text:find(mark, from + 1, true)
+  while at and text:sub(at - 1, at - 1):match('%s') do at = text:find(mark, at + 1, true) end
+  return at
+end
+
+local function inline(text, attrs, out)
+  local plain = {}
+  local function flush()
+    if #plain > 0 then out[#out + 1] = { table.concat(plain), attrs } plain = {} end
   end
+  local i, n = 1, #text
+  while i <= n do
+    local c, two = text:sub(i, i), text:sub(i, i + 1)
+    local done = false
+    if c == '\\' and text:sub(i + 1, i + 1):match('%p') then
+      plain[#plain + 1] = text:sub(i + 1, i + 1) i = i + 2 done = true
+    elseif c == '`' then
+      local ticks = text:match('^`+', i)
+      local j = text:find(ticks, i + #ticks, true)
+      if j then
+        flush()
+        out[#out + 1] = { text:sub(i + #ticks, j - 1), with(attrs, { fg = 'yellow' }) }
+        i = j + #ticks done = true
+      end
+    elseif c == '[' or two == '![' then
+      local from = c == '!' and i + 1 or i
+      local a, b = text:find('^%b[]', from)
+      if a then
+        local label = text:sub(a + 1, b - 1)
+        local u1, u2 = text:find('^%b()', b + 1)
+        if not u1 then u1, u2 = text:find('^%b[]', b + 1) end
+        if u1 then
+          flush()
+          if c == '!' then
+            if label ~= '' then out[#out + 1] = { '[' .. label .. ']', with(attrs, { dim = true }) } end
+          else
+            inline(label, with(attrs, { underline = true, fg = 'cyan' }), out)
+          end
+          i = u2 + 1 done = true
+        end
+      end
+    elseif c == '<' then
+      local url = text:match('^<(%a+://[^>%s]*)>', i)
+      local tag = text:match('^<!%-%-.-%-%->', i) or text:match('^</?%a[^<>]*>', i)
+      if url then
+        flush()
+        out[#out + 1] = { url, with(attrs, { underline = true, fg = 'cyan' }) }
+        i = i + #url + 2 done = true
+      elseif tag then
+        i = i + #tag done = true
+      end
+    elseif two == '**' or two == '__' or two == '~~' then
+      local j = not text:sub(i + 2, i + 2):match('^%s?$') and closing(text, two, i + 2)
+      if j and (two ~= '__' or not is_word(text:sub(i - 1, i - 1))) then
+        flush()
+        inline(text:sub(i + 2, j - 1), with(attrs, two == '~~' and { dim = true } or { bold = true }), out)
+        i = j + 2 done = true
+      else
+        plain[#plain + 1] = two i = i + 2 done = true
+      end
+    elseif c == '*' or c == '_' then
+      local j = not text:sub(i + 1, i + 1):match('^%s?$') and not is_word(text:sub(i - 1, i - 1)) and closing(text, c, i + 1)
+      if j and not is_word(text:sub(j + 1, j + 1)) then
+        flush()
+        inline(text:sub(i + 1, j - 1), with(attrs, { italic = true }), out)
+        i = j + 1 done = true
+      end
+    end
+    if not done then plain[#plain + 1] = c i = i + 1 end
+  end
+  flush()
+  return out
+end
+
+local function chars(s) return s:gmatch('[%z\1-\127\194-\244][\128-\191]*') end
+
+-- Appends `spans` to `rows`, wrapped at `width`; `first` and `rest` are the line prefixes.
+local function flow(rows, spans, width, first, rest)
+  first, rest = first or { '', {} }, rest or first or { '', {} }
+  local row, used, gap, empty
+  local function add(text, attrs)
+    local last = row[#row]
+    local st = styled(attrs)
+    if last and last[2] == st then last[1] = last[1] .. text else row[#row + 1] = { text, st } end
+    used = used + rex.text.width(text)
+  end
+  local function start(prefix)
+    row, used, gap, empty = {}, 0, nil, true
+    rows[#rows + 1] = row
+    if prefix[1] ~= '' then add(prefix[1], prefix[2]) end
+  end
+  start(first)
+  for _, span in ipairs(spans) do
+    for space, word in span[1]:gmatch('(%s*)(%S*)') do
+      if space ~= '' and not empty then gap = span[2] end
+      if word ~= '' then
+        local w = rex.text.width(word)
+        if not empty and used + (gap and 1 or 0) + w > width then start(rest) end
+        if gap and not empty then add(' ', gap) end
+        gap = nil
+        if used + w <= width then
+          add(word, span[2])
+        else
+          for ch in chars(word) do
+            if used + rex.text.width(ch) > width and not empty then start(rest) end
+            add(ch, span[2])
+            empty = false
+          end
+        end
+        empty = false
+      end
+    end
+  end
+end
+
+-- Code keeps its spacing and is cut at the edge instead of between words.
+local function code_rows(rows, line, width)
+  local bar = { '│ ', styled({ dim = true }) }
+  local st, part, used = styled({ fg = 'yellow' }), {}, 2
+  for ch in chars((line:gsub('\t', '    '))) do
+    local w = rex.text.width(ch)
+    if used + w > width and #part > 0 then
+      rows[#rows + 1] = { bar, { table.concat(part), st } }
+      part, used = {}, 2
+    end
+    part[#part + 1] = ch
+    used = used + w
+  end
+  rows[#rows + 1] = { bar, { table.concat(part), st } }
+end
+
+local function table_rows(rows, lines, width)
+  local cells, widths, header = {}, {}, false
+  for _, line in ipairs(lines) do
+    local body = line:gsub('^%s*|', ''):gsub('|%s*$', ''):gsub('\\|', '\1')
+    if body:match('^[%s|:%-]+$') and body:find('-', 1, true) then
+      header = #cells == 1
+    else
+      local row = {}
+      for cell in (body .. '|'):gmatch('([^|]*)|') do
+        local text = cell:gsub('\1', '|'):match('^%s*(.-)%s*$')
+        local spans, plain = inline(text, {}, {}), {}
+        for _, span in ipairs(spans) do plain[#plain + 1] = span[1] end
+        row[#row + 1] = { spans = spans, width = rex.text.width(table.concat(plain)) }
+        widths[#row] = math.max(widths[#row] or 1, row[#row].width)
+      end
+      cells[#cells + 1] = row
+    end
+  end
+  -- Narrow the widest column until the table fits.
+  local total = -3
+  for _, w in ipairs(widths) do total = total + w + 3 end
+  while total > width do
+    local widest = 1
+    for c, w in ipairs(widths) do if w > widths[widest] then widest = c end end
+    if widths[widest] <= 4 then break end
+    widths[widest] = widths[widest] - 1
+    total = total - 1
+  end
+  local dim = styled({ dim = true })
+  for r, row in ipairs(cells) do
+    local drawn, height = {}, 1
+    for c, w in ipairs(widths) do
+      local spans = row[c] and row[c].spans or {}
+      if header and r == 1 then
+        local bold = {}
+        for i, span in ipairs(spans) do bold[i] = { span[1], with(span[2], { bold = true }) } end
+        spans = bold
+      end
+      drawn[c] = {}
+      flow(drawn[c], spans, w)
+      height = math.max(height, #drawn[c])
+    end
+    for h = 1, height do
+      local out = {}
+      for c, w in ipairs(widths) do
+        local used = 0
+        for _, piece in ipairs(drawn[c][h] or {}) do
+          out[#out + 1] = piece
+          used = used + rex.text.width(piece[1])
+        end
+        if c < #widths then
+          out[#out + 1] = { string.rep(' ', math.max(0, w - used)) }
+          out[#out + 1] = { ' │ ', dim }
+        end
+      end
+      rows[#rows + 1] = out
+    end
+    if header and r == 1 then
+      local parts = {}
+      for c, w in ipairs(widths) do parts[c] = string.rep('─', w) end
+      rows[#rows + 1] = { { table.concat(parts, '─┼─'), dim } }
+    end
+  end
+end
+
+local function markdown_rows(lines, width)
+  local rows = {}
+  local para, quote, item, table_lines, fence, comment = {}, false, nil, {}, nil, false
+  local function flush()
+    if #para > 0 then
+      local text = table.concat(para, ' ')
+      if item then
+        flow(rows, inline(text, {}, {}), width, { item.marker, { fg = 'cyan' } }, { string.rep(' ', rex.text.width(item.marker)), {} })
+      elseif quote then
+        flow(rows, inline(text, { dim = true }, {}), width, { '│ ', { dim = true } })
+      else
+        flow(rows, inline(text, {}, {}), width)
+      end
+    end
+    para, quote, item = {}, false, nil
+    if #table_lines > 0 then table_rows(rows, table_lines, width) table_lines = {} end
+  end
+  local function blank()
+    if #rows > 0 and #rows[#rows] > 0 then rows[#rows + 1] = {} end
+  end
+  local function rule(char, attrs)
+    rows[#rows + 1] = { { string.rep(char, width), styled(attrs) } }
+  end
+  local function heading(level, text)
+    blank()
+    local attrs = { bold = true, fg = level <= 2 and 'cyan' or nil }
+    flow(rows, inline(text, attrs, {}), width)
+    if level == 1 then rule('─', { dim = true }) end
+  end
+  for _, line in ipairs(lines) do
+    local mark = line:match('^%s*(```+)') or line:match('^%s*(~~~+)')
+    local hashes, title = line:match('^(#+)%s+(.-)%s*#*%s*$')
+    local indent, bullet, body = line:match('^(%s*)([-*+])%s+(.*)$')
+    if not indent then indent, bullet, body = line:match('^(%s*)(%d+[.)])%s+(.*)$') end
+    local quoted = line:match('^%s*>%s?(.*)$')
+    if fence then
+      if mark and mark:sub(1, #fence) == fence then fence = nil else code_rows(rows, line, width) end
+    elseif comment then
+      if line:find('-->', 1, true) then comment = false end
+    elseif mark then
+      flush()
+      fence = mark
+    elseif line:match('^%s*<!%-%-') and not line:find('-->', 1, true) then
+      flush()
+      comment = true
+    elseif line:match('^%s*$') then
+      flush()
+      blank()
+    elseif line:match('^%s*|') then
+      if #para > 0 then flush() end
+      table_lines[#table_lines + 1] = line
+    elseif hashes and #hashes <= 6 then
+      flush()
+      heading(#hashes, title)
+    elseif #para == 1 and not item and not quote and (line:match('^===+%s*$') or line:match('^%-%-%-+%s*$')) then
+      local text = para[1]
+      para = {}
+      heading(line:sub(1, 1) == '=' and 1 or 2, text)
+    elseif line:match('^%s*%-%s*%-%s*%-[%s%-]*$') or line:match('^%s*%*%s*%*%s*%*[%s%*]*$') or line:match('^%s*___+%s*$') then
+      flush()
+      rule('─', { dim = true })
+    elseif line:match('^──') then
+      flush()
+      rows[#rows + 1] = { { rex.text.truncate(line, width), styled({ dim = true }) } }
+    elseif indent then
+      flush()
+      local box = body:match('^%[([ xX])%]%s')
+      if box then body = body:sub(5) end
+      local sign = box and (box == ' ' and '☐' or '☑') or (bullet:match('%d') and bullet or '•')
+      item = { marker = indent .. sign .. ' ' }
+      para = { body }
+    elseif quoted then
+      if not quote then flush() quote = true end
+      if quoted == '' then flush() else para[#para + 1] = quoted end
+    else
+      if #table_lines > 0 then flush() end
+      para[#para + 1] = line:match('^%s*(.-)%s*$')
+      -- Two trailing spaces or a backslash end the line here.
+      if line:match('  $') or line:match('\\$') then
+        para[#para] = para[#para]:gsub('\\$', '')
+        flush()
+      end
+    end
+  end
+  flush()
+  return rows
+end
+
+local function diff_tone(line)
+  if line:match('^%+%+%+') or line:match('^%-%-%-') or line:match('^diff ') or line:match('^index ') then return BOLD end
+  if line:sub(1, 1) == '+' then return TONES.good end
+  if line:sub(1, 1) == '-' then return TONES.bad end
+  if line:sub(1, 2) == '@@' then return TONES.accent end
+end
+
+local function plain_rows(document, width)
+  local rows = {}
+  for _, line in ipairs(document.lines) do
+    local tone = document.kind == 'diff' and diff_tone(line) or nil
+    local parts = line == '' and { '' } or rex.text.wrap(line, width)
+    for _, part in ipairs(parts) do rows[#rows + 1] = { { part, tone } } end
+  end
+  return rows
 end
 
 local function draw_document(block, r, document)
   local doc = block.cache.doc
   if doc.key ~= document.key then doc = { key = document.key, first = 1 } block.cache.doc = doc end
-  if document.title ~= "" and r.h > 1 then
+  if document.title ~= '' and r.h > 1 then
     local head
     head, r = top(r, 1)
     head.f:print(1, 1, BOLD(document.title))
   end
   block.cache.areas.doc = r
   if doc.lines ~= document.lines or doc.width ~= r.w then
-    local wrapped = {}
-    for _, line in ipairs(document.lines) do
-      local tone = line_tone(document.kind, line)
-      local parts = line == "" and { "" } or rex.text.wrap(line, math.max(1, r.w))
-      for _, part in ipairs(parts) do wrapped[#wrapped + 1] = { part, tone } end
-    end
-    doc.lines, doc.width, doc.wrapped = document.lines, r.w, wrapped
+    local width = math.max(1, r.w)
+    doc.lines, doc.width = document.lines, r.w
+    doc.wrapped = document.kind == 'markdown' and markdown_rows(document.lines, width) or plain_rows(document, width)
   end
   doc.height = r.h
   doc.first = math.max(1, math.min(doc.first, #doc.wrapped - r.h + 1))
   for row = 1, r.h do
-    local line = doc.wrapped[doc.first + row - 1]
-    if not line then break end
-    if line[1] ~= "" then r.f:print(1, row, line[2] and line[2](line[1]) or line[1]) end
+    local pieces = doc.wrapped[doc.first + row - 1]
+    if not pieces then break end
+    local x = 1
+    for _, piece in ipairs(pieces) do
+      if piece[1] ~= '' then x = r.f:print(x, row, piece[2] and piece[2](piece[1]) or piece[1]) end
+    end
   end
 end
 
