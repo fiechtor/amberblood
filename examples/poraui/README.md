@@ -1,5 +1,8 @@
 # pi dashboard: an external component library in a Rex block
 
+> **An experiment, not the recommended way.** This block sends pictures of the pane, which Rex is
+> designed to avoid. Use [`rexkit/`](../../rexkit) for real blocks. [Why](../../docs/native-ui.md).
+
 Your pi sessions and what they cost, drawn with [PoraUI](https://github.com/Porabuild/PoraUI) (pinned
 to `v0.4.0`) inside a Rex block: range tabs, totals, a cost chart, a searchable and sortable table,
 and resume.

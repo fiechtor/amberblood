@@ -4,6 +4,12 @@
 `on`, `act`, `read`, `load`, `save`), declares a `Creator`, and calls `serve`. `examples/native/` is
 the smallest one.
 
+**This is an experiment that goes against how Rex is meant to work.** Rex avoids sending pixels:
+a program sends state, and the block is drawn from it. Here every visible change sends a picture of
+the whole pane. It is fun that it works, and it lets you use Blood's own widgets and libraries, but
+for a real block use [`rexkit/`](../rexkit). The API half is unaffected: `read` and the actions pass
+data, not pixels.
+
 **The plugin protocol is undocumented.** It was observed against Rex 1.1.0-preview.4 (api revision
 69). Any Rex update can break it.
 

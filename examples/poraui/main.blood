@@ -1,6 +1,9 @@
 /// A pi sessions dashboard drawn with PoraUI, an external component library, inside a Rex block.
 /// Every control sends a message, every message that does something becomes a `Command`, and the
 /// same commands run when a script calls the block.
+///
+/// An experiment: it sends pictures of the pane, which Rex is designed to avoid. Real blocks should
+/// use `rexkit/`. See docs/native-ui.md.
 namespace dashboard
 
 enum Msg {
