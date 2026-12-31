@@ -1,5 +1,8 @@
 /// A small native Blood UI block: it declares only its state, view, messages and actions; the
 /// `rexkit_native` library holds the Rex plugin protocol and the kitty frame renderer.
+///
+/// An experiment: it sends pictures of the pane, which Rex is designed to avoid. Real blocks should
+/// use `rexkit/`. See docs/native-ui.md.
 namespace native
 
 enum Msg {
