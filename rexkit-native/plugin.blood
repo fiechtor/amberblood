@@ -41,9 +41,12 @@ fn perform<A: NativeApp<Msg>, Msg: std.Clone + std.Storable>(mut b: Block<A, Msg
             b.dirty = true
         }
         .Open { cwd, command } => {
-            let program = rex_program()
-            let cmd = std.sys.command(program)
+            // `rex` runs in the background so a slow one cannot stall the blocks. The shell only
+            // starts it: everything reaches `rex` as an argument and none of it is read as shell code.
+            let cmd = std.sys.command("/bin/sh")
             cmd.timeout_ns = 10_000_000_000
+            for a in ["-c", "\"$@\" </dev/null >/dev/null 2>&1 &", "sh"] { cmd.args.push(a.clone()) }
+            cmd.args.push(rex_program())
             for a in ["split", "-b"] { cmd.args.push(a.clone()) }
             cmd.args.push(b.id.clone())
             for a in ["--split", "right", "--focus=false", "--interactive", "--cwd"] { cmd.args.push(a.clone()) }
@@ -55,8 +58,8 @@ fn perform<A: NativeApp<Msg>, Msg: std.Clone + std.Storable>(mut b: Block<A, Msg
                 let _ = out
                 true
             } catch {
-                std.sys.IoError { .. } => { debug_log(b.debug, "could not run rex"); false }
-                std.sys.Nonzero { .. } => { debug_log(b.debug, "rex split failed"); false }
+                std.sys.IoError { .. } => { debug_log(b.debug, "could not start rex"); false }
+                std.sys.Nonzero { .. } => { debug_log(b.debug, "could not start rex"); false }
             }
         }
     }

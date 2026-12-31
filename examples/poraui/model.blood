@@ -68,6 +68,15 @@ pub fn matches(r: Row, query: str, since: str) -> bool {
     q.is_empty() || r.title.lower().contains(q) || r.folder.lower().contains(q)
 }
 
+/// What the sessions of one day that pass the search cost.
+pub fn day_cost(rows: Vec<Row>, day: str, query: str, since: str) -> u64 {
+    let total: u64 = 0
+    for r in rows {
+        if r.day == day && matches(r, query, since) { total += r.cost_micro }
+    }
+    total
+}
+
 /// Dollars with two decimals.
 pub fn money(micro: u64) -> str {
     let cents = (micro + 5000) / 10000
