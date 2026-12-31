@@ -18,6 +18,6 @@ That type-checks, tests and lints, builds the example, and runs it through one a
 - Add a test for new behavior. `rexkit.handle` runs the protocol without I/O, so most of it can be tested that way.
 - `AGENTS.md` has the layout, the rules the code follows, and how to try a block in a throwaway Rex server.
 - Add a line to `CHANGELOG.md` if users of the library would notice.
-- Code ported from [RexKit](https://github.com/ZBGC/rexkit) keeps its attribution in the file.
+- Code adapted from [RexKit](https://github.com/ZBGC/rexkit) keeps its attribution in the file.
 
 By contributing you agree that your work is released under the MIT license in `LICENSE`.

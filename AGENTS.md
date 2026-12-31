@@ -1,4 +1,4 @@
-# rexkit-blood
+# amberblood
 
 A Blood library (package name `rexkit`, one flat `namespace rexkit`) for writing Rex terminal blocks. It ports the core of the `rexkit-block` crate from [RexKit](https://github.com/ZBGC/rexkit). Keep the MIT notice in `LICENSE`.
 
@@ -82,6 +82,6 @@ A blank capture right after `block new` usually means nothing has drawn yet: res
 
 ## Gaps
 
-- Not ported: agent status, messages between blocks, background tasks, the server API crates.
+- Not covered: agent status, messages between blocks, background tasks, the server API crates.
 - No timers or focus events. Paste goes to the search field only.
 - A change made outside the block (a new commit, the app's window) emits no event.

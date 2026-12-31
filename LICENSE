@@ -1,6 +1,7 @@
 MIT License
 
-rexkit-blood is a Blood port of parts of RexKit (https://github.com/ZBGC/rexkit).
+amberblood is inspired by RexKit (https://github.com/ZBGC/rexkit) and includes
+code adapted from it.
 
 Copyright (c) 2026 Beau Fiechter
 Copyright (c) 2026 ZBGC (RexKit)
