@@ -1,7 +1,7 @@
 /// Reads pi's session files. A session is a JSON-lines file under
 /// `<root>/<workdir folder>/`. A pi-subagents child is a `session.jsonl` further down, in a folder
 /// named after its parent's file.
-namespace pisessions
+namespace piscan
 
 /// What one session file says, kept so unchanged files are not read again.
 @derive(std.Json)

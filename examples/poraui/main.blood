@@ -1,0 +1,329 @@
+/// A pi sessions dashboard drawn with PoraUI, an external component library, inside a Rex block.
+/// Every control sends a message, every message that does something becomes a `Command`, and the
+/// same commands run when a script calls the block.
+namespace dashboard
+
+enum Msg {
+    Query(str)
+    Tab(poraui.Navigation)
+    List(poraui.ListEvent)
+    Chart(poraui.ChartEvent)
+    Resume
+    Refresh
+}
+
+struct St {
+    rows: Vec<Row> = []
+    query: str = ""
+    range: u64 = 30
+    selected: str = ""
+    table: poraui.Collection
+    chart: poraui.ChartData
+    chart_state: poraui.ChartState
+    want_refresh: bool = false
+    want_resume: str = ""
+}
+
+fn chart_of(rows: Vec<Row>, since: str) -> poraui.ChartData {
+    let days = days_of(rows)
+    let labels: Vec<str> = []
+    let values: Vec<f64> = []
+    // The newest 14 days that had a session, oldest first.
+    let n = std.num.min(days.len(), 14)
+    for i in 0..n {
+        let day = days[n - 1 - i].clone()
+        if !since.is_empty() && day < since { continue }
+        let total: u64 = 0
+        for r in rows {
+            if r.day == day { total += r.cost_micro }
+        }
+        labels.push("${if day.len() >= 10 { day[5..10] } else { day[..] }}")
+        values.push(total.to_f64() / 1000000.0)
+    }
+    poraui.ChartData.new(labels, [poraui.ChartSeries { label: "Cost", values }], .Currency)
+}
+
+fn items_of(rows: Vec<Row>, query: str, since: str) -> Vec<poraui.Item> {
+    let out: Vec<poraui.Item> = []
+    for r in rows {
+        if !matches(r, query, since) { continue }
+        out.push(poraui.Item {
+            key: r.id.clone(),
+            label: r.title.clone(),
+            cells: [r.folder.clone(), r.day.clone(), money(r.cost_micro)],
+        })
+    }
+    out
+}
+
+fn find(rows: Vec<Row>, id: str) -> Option<u64> {
+    for i in 0..rows.len() {
+        if rows[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Rebuilds what the table and chart show.
+fn show(mut s: St) {
+    let since = cutoff(s.rows, s.range)
+    s.table.replace(items_of(s.rows, s.query, since))
+    s.chart = chart_of(s.rows, since)
+}
+
+/// The one place a command is carried out, whether a person or a script asked. Returns why not,
+/// or `""`.
+fn run(mut s: St, move c: Command) -> str {
+    match move c {
+        .Search(q) => { s.query = q.clone(); show(mut s) }
+        .Days(n) => { s.range = n; show(mut s) }
+        .Sort(column) => {
+            let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+            let _ = s.table.apply(.Sort(column), mut cmds)
+        }
+        .Select(id) => {
+            if find(s.rows, id) is .None { return "no such session" }
+            s.selected = id.clone()
+        }
+        .Resume(id) => {
+            if find(s.rows, id) is .None { return "no such session" }
+            s.selected = id.clone()
+            s.want_resume = id.clone()
+        }
+        .Refresh => s.want_refresh = true
+    }
+    ""
+}
+
+fn total(s: St) -> (u64, u64, u64) {
+    let since = cutoff(s.rows, s.range)
+    let count: u64 = 0
+    let cost: u64 = 0
+    let messages: u64 = 0
+    for r in s.rows {
+        if !matches(r, s.query, since) { continue }
+        count += 1
+        cost += r.cost_micro
+        messages += r.messages
+    }
+    (count, cost, messages)
+}
+
+fn stat(mut v: ui.View<Msg>, key: str, title: str, value: str, t: poraui.theme.Theme) {
+    poraui.card(mut v, key, t, poraui.Card { padding: 14.0, gap: 4.0 }) { mut v =>
+        poraui.text(mut v, "title", title, t, poraui.Text { muted: true })
+        poraui.text(mut v, "value", value, t, poraui.Text { size: 22.0 })
+    }
+}
+
+fn view(s: St, mut v: ui.View<Msg>) {
+    let t = poraui.theme.Theme.dark()
+    let wide = v.width() > 620.0
+    let columns: Vec<poraui.TableColumn> = [
+        poraui.TableColumn { title: "Session" },
+        poraui.TableColumn { title: "Folder" },
+        poraui.TableColumn { title: "Day", width: .Fixed(96.0) },
+        poraui.TableColumn { title: "Cost", width: .Fixed(72.0) },
+    ]
+    let ranges: Vec<poraui.Item> = [
+        poraui.Item { key: "7", label: "7 days" },
+        poraui.Item { key: "30", label: "30 days" },
+        poraui.Item { key: "all", label: "All" },
+    ]
+    let active: u64 = if s.range == 7 { 0 } else if s.range == 30 { 1 } else { 2 }
+    let (count, cost, messages) = total(s)
+    // As many table rows as the height holds. A short pane drops the chart to keep the table and
+    // the footer on screen. The heights are PoraUI's: 31 per row, and the rest of the page around them.
+    let charted = v.vp().h >= 600.0
+    let around: f32 = if charted { 456.0 } else { 296.0 }
+    let rows = std.num.clamp(((v.vp().h - around) / 31.0).to_i64(), 1, 40).to_u64()
+    let pad = v.style(ui.Style { pad: ui.Insets.all(12.0) })
+    poraui.page(mut v, "page", t) { mut v =>
+        v.col("body", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: pad }) { mut v =>
+        v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            poraui.tabs(mut v, "range", ranges.view_of(), active, t, poraui.Tabs {}) { n => Msg.Tab(n) }
+            v.spacer("space", .Fill, .Hug)
+            poraui.button(mut v, "refresh", "Refresh", t, poraui.Button { variant: .Secondary }, Msg.Refresh)
+        }
+        v.row("stats", ui.Box { gap: 8.0 }) { mut v =>
+            stat(mut v, "count", "Sessions", "$count", t)
+            stat(mut v, "cost", "Cost", money(cost), t)
+            if wide { stat(mut v, "messages", "Messages", "$messages", t) }
+        }
+        if charted {
+            poraui.bar_chart(mut v, "daily", "Cost per day", s.chart, s.chart_state, t, poraui.Chart { height: 150.0, stretch: true, legend: false }) { e => Msg.Chart(e) }
+        }
+        poraui.search_field(mut v, "query", "Search sessions and folders", s.query, t, poraui.Input {}) { move q => Msg.Query(move q) }
+        poraui.table(mut v, "sessions", s.table, columns.view_of(), t, poraui.ListBox { row_height: 30.0, rows }) { e => Msg.List(e) }
+        v.row("foot", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let chosen = if find(s.rows, s.selected) is .Some(i) { s.rows[i].title.clone() } else { "No session selected".clone() }
+            poraui.text(mut v, "chosen", chosen, t, poraui.Text { muted: true })
+            v.spacer("space", .Fill, .Hug)
+            poraui.button(mut v, "resume", "Resume", t, poraui.Button { disabled: s.selected.is_empty() }, Msg.Resume)
+        }
+    }
+    }
+}
+
+fn str_of(text: str) -> str { rexkit_native.quote_json(text) }
+
+fn record(s: St, r: Row) -> str {
+    "{\"id\":${str_of(r.id)},\"title\":${str_of(r.title)},\"folder\":${str_of(r.folder)},\"day\":${str_of(r.day)},\"cost\":${str_of(money(r.cost_micro))},\"messages\":${r.messages},\"subagent\":${if r.subagent { "true" } else { "false" }},\"selected\":${if r.id == s.selected { "true" } else { "false" }}}"
+}
+
+impl rexkit_native.NativeApp<Msg> for St {
+    fn draw(s: St, mut v: ui.View<Msg>) {
+        view(s, mut v)
+    }
+
+    fn on(mut s: St, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+        match msg {
+            Msg.Query(q) => { let _ = run(mut s, .Search(q.clone())) }
+            Msg.Tab(n) => { let _ = run(mut s, .Days(range_of(n.index))) }
+            Msg.Resume => { let _ = run(mut s, .Resume(s.selected.clone())) }
+            Msg.Refresh => { let _ = run(mut s, .Refresh) }
+            // Scrolling, focus and hovering only change what is in sight. Sorting and picking a row
+            // change what `read` returns, so they are commands.
+            Msg.Chart(e) => s.chart_state.apply(e)
+            Msg.List(e) => match e {
+                .Sort(column) => { let _ = run(mut s, .Sort(column)) }
+                _ => {
+                    let _ = s.table.apply(e, mut cmds)
+                    let keys = s.table.selected.items()
+                    if keys.len() > 0 && keys[0] != s.selected { let _ = run(mut s, .Select(keys[0].clone())) }
+                }
+            }
+        }
+        move cmds
+    }
+
+    fn act(mut s: St, name: str, args: rexkit_native.Args, mut cmds: rexkit_native.Cmds) {
+        let command: Command = if name == "search" { .Search(args.str("query")) }
+            else if name == "days" { .Days(args.int("days")) }
+            else if name == "sort" { .Sort(args.int("column")) }
+            else if name == "select" { .Select(args.str("session")) }
+            else if name == "resume" { .Resume(args.str("session")) }
+            else { .Refresh }
+        let why = run(mut s, move command)
+        if !why.is_empty() { cmds.fail(why); return }
+        let (count, cost, _) = total(s)
+        cmds.reply("{\"sessions\":$count,\"cost\":${str_of(money(cost))},\"selected\":${str_of(s.selected)}}")
+    }
+
+    fn read(s: St, source: str, args: rexkit_native.Args, mut cmds: rexkit_native.Cmds) -> Vec<str> {
+        let _ = args
+        let out: Vec<str> = []
+        if source != "sessions" { cmds.fail("unknown source: $source"); return out }
+        // The rows on screen, in the order shown.
+        for position in 0..s.table.len() {
+            let Some(at) = s.table.source(position) else { continue }
+            let Some(item) = s.table.item(at) else { continue }
+            if find(s.rows, item.key) is .Some(i) { out.push(record(s, s.rows[i])) }
+        }
+        out
+    }
+
+    fn load(mut s: St, saved: str) {
+        let v = std.json.Value.parse(saved) catch { _ => return }
+        if !v.is_object() { return }
+        s.query = rexkit_native.jtext(v, "query")
+        s.range = rexkit_native.jnum(v, "range")
+        s.selected = rexkit_native.jtext(v, "selected")
+        show(mut s)
+    }
+
+    fn save(s: St) -> str {
+        "{\"query\":${str_of(s.query)},\"range\":${s.range},\"selected\":${str_of(s.selected)}}"
+    }
+
+    fn effect(mut s: St) -> rexkit_native.Effect {
+        if s.want_refresh {
+            s.want_refresh = false
+            return .Refresh
+        }
+        if !s.want_resume.is_empty() {
+            let id = s.want_resume.clone()
+            s.want_resume = ""
+            if find(s.rows, id) is .Some(i) {
+                let command: Vec<str> = ["pi", "--session", s.rows[i].path.clone()]
+                return .Open { cwd: s.rows[i].folder.clone(), command }
+            }
+        }
+        .None
+    }
+}
+
+/// Reads the sessions from disk, keeping the search, range and selection.
+fn reload(mut s: St) needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let root = std.sys.Env.var_non_empty("PI_SESSIONS") ?? std.path.join(home, ".pi/agent/sessions")
+    let none: Vec<piscan.Summary> = []
+    let (found, _) = piscan.scan(root, none)
+    let rows: Vec<Row> = []
+    // Newest first.
+    let order: Vec<(str, u64)> = []
+    for i in 0..found.len() { order.push((found[i].started.clone(), i)) }
+    order.sort()
+    for k in 0..order.len() {
+        let (_, i) = order[order.len() - 1 - k]
+        let f = found[i]
+        rows.push(Row {
+            id: if f.id.is_empty() { f.path.clone() } else { f.id.clone() },
+            path: f.path.clone(),
+            title: piscan.label(f),
+            folder: f.dir.clone(),
+            day: "${if f.started.len() >= 10 { f.started[..10] } else { f.started[..] }}",
+            cost_micro: f.cost_micro,
+            messages: f.messages,
+            subagent: !f.parent.is_empty(),
+        })
+    }
+    s.rows = move rows
+    show(mut s)
+}
+
+fn empty() -> St {
+    let none: Vec<Row> = []
+    let items: Vec<poraui.Item> = []
+    St {
+        table: poraui.Collection.new(items, .Single),
+        chart: chart_of(none, ""),
+        chart_state: poraui.ChartState.new(),
+    }
+}
+
+fn needed(name: str, kind: str, description: str) -> rexkit_native.Param {
+    rexkit_native.Param { name: name.clone(), kind: kind.clone(), description: description.clone() }
+}
+
+fn action(name: str, title: str, description: str, move params: Vec<rexkit_native.Param>) -> rexkit_native.Action {
+    rexkit_native.Action { name: name.clone(), title: title.clone(), description: description.clone(), params: move params }
+}
+
+fn creator() -> rexkit_native.Creator {
+    rexkit_native.Creator {
+        name: "dev.rexkit.dashboard"
+        title: "pi dashboard"
+        description: "Your pi sessions and what they cost, drawn with PoraUI"
+        flavor: "pane"
+        flavor_title: "pi dashboard"
+        flavor_description: "Cost per day, a searchable session table and resume"
+        actions: [
+            action("search", "Search", "Shows sessions whose title or folder holds the text.", [needed("query", "string", "The text; empty clears.")])
+            action("days", "Range", "Keeps the newest days that had a session.", [needed("days", "integer", "7, 30, or 0 for all.")])
+            action("sort", "Sort", "Sorts the table by a column; again reverses it.", [needed("column", "integer", "0 session, 1 folder, 2 day, 3 cost.")])
+            action("select", "Select", "Selects a session.", [needed("session", "string", "An id from read.")])
+            action("resume", "Resume", "Opens the session in pi beside this block.", [needed("session", "string", "An id from read.")])
+            action("refresh", "Refresh", "Reads the sessions from disk again.", [])
+        ]
+        sources: [
+            rexkit_native.Source { name: "sessions", description: "The sessions in the table, in its order" }
+        ]
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    provide { ui.WindowHost, std.os.Libc } {
+        let code = try { rexkit_native.serve<St, Msg>(creator(), empty(), { mut s => reload(mut s) })? } catch { std.os.Errno { .. } => 0u8 }
+        code
+    }
+}

@@ -20,7 +20,7 @@ pub struct App {
     pub root: str
     pub data: str
     pub home: str
-    pub sessions: Vec<Summary>
+    pub sessions: Vec<piscan.Summary>
 }
 
 pub fn new_app(root: str, data: str, home: str) -> App {
@@ -29,24 +29,24 @@ pub fn new_app(root: str, data: str, home: str) -> App {
 
 fn rescan(mut app: App, fresh: bool) needs { std.sys.Fs } {
     let path = std.path.join(app.data, "cache.json")
-    let old: Vec<Summary> = []
+    let old: Vec<piscan.Summary> = []
     if !fresh {
-        let text = read_file(path)
+        let text = piscan.read_file(path)
         if !text.is_empty() {
             try {
-                let cache = std.json.decode<Cache>(text)?
+                let cache = std.json.decode<piscan.Cache>(text)?
                 old = cache.sessions.clone()
             } catch {
                 std.json.Bad { .. } => {}
             }
         }
     }
-    let (found, changed) = scan(app.root, old)
+    let (found, changed) = piscan.scan(app.root, old)
     app.sessions = found.clone()
     if changed {
         try {
             std.sys.Fs.make_dir_all(app.data)?
-            std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(Cache { sessions: move found })))?
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(piscan.Cache { sessions: move found })))?
         } catch {
             std.sys.IoError { .. } => app.ui.message = "Could not write $path"
         }
@@ -78,11 +78,11 @@ fn known(app: App, id: str) -> Option<u64> {
     .None
 }
 
-fn matches(app: App, s: Summary) -> bool {
+fn matches(app: App, s: piscan.Summary) -> bool {
     if !app.ui.dir.is_empty() && short_dir(app, s.dir) != app.ui.dir { return false }
     if app.ui.query.is_empty() { return true }
     let q = app.ui.query.lower()
-    label(s).lower().contains(q) || s.first.lower().contains(q) || s.dir.lower().contains(q) || s.model.lower().contains(q)
+    piscan.label(s).lower().contains(q) || s.first.lower().contains(q) || s.dir.lower().contains(q) || s.model.lower().contains(q)
 }
 
 struct Item {
@@ -192,7 +192,7 @@ pub fn view(app: App) -> rexkit.View needs { std.sys.Fs, std.sys.Clock } {
         let live = age_s(app.sessions[item.at].modified) < ACTIVE_S
         rows.push(rexkit.Row {
             id: move id,
-            label: label(app.sessions[item.at]),
+            label: piscan.label(app.sessions[item.at]),
             detail: ago(app.sessions[item.at].modified),
             tone: if item.depth > 0 { "muted" } else { "" },
             marker: if live { "●" } else if item.depth > 0 { "└" } else { "" },
@@ -208,7 +208,7 @@ pub fn view(app: App) -> rexkit.View needs { std.sys.Fs, std.sys.Clock } {
 
     if known(app, selected) is .Some(at) {
         v.context.push(rexkit.Value { param: "session", value: selected.clone() })
-        v.heading = label(app.sessions[at])
+        v.heading = piscan.label(app.sessions[at])
         v.facts.push(rexkit.Text { text: app.sessions[at].model.clone(), tone: "accent" })
         v.facts.push(rexkit.Text { text: "${app.sessions[at].messages} messages" })
         v.facts.push(rexkit.Text { text: money(app.sessions[at].cost_micro), tone: "muted" })
@@ -219,7 +219,7 @@ pub fn view(app: App) -> rexkit.View needs { std.sys.Fs, std.sys.Clock } {
             key: selected.clone(),
             kind: "markdown",
             title: "Conversation",
-            lines: transcript(read_file(app.sessions[at].path), LINES),
+            lines: piscan.transcript(piscan.read_file(app.sessions[at].path), LINES),
         }
     }
     v
@@ -277,7 +277,7 @@ fn record(app: App, at: u64) -> str {
     for s in app.sessions {
         if s.path == app.sessions[at].parent { parent = s.id.clone() }
     }
-    "{\"id\":${rexkit.quote_json(app.sessions[at].id)}${field("title", label(app.sessions[at]))}${field("workdir", app.sessions[at].dir)}${field("model", app.sessions[at].model)}${field("started", app.sessions[at].started)}${field("last_active", app.sessions[at].modified)}${field("parent", parent)}${field("file", app.sessions[at].path)},\"messages\":${app.sessions[at].messages},\"cost_usd\":${app.sessions[at].cost_micro.to_f64() / 1000000.0}}"
+    "{\"id\":${rexkit.quote_json(app.sessions[at].id)}${field("title", piscan.label(app.sessions[at]))}${field("workdir", app.sessions[at].dir)}${field("model", app.sessions[at].model)}${field("started", app.sessions[at].started)}${field("last_active", app.sessions[at].modified)}${field("parent", parent)}${field("file", app.sessions[at].path)},\"messages\":${app.sessions[at].messages},\"cost_usd\":${app.sessions[at].cost_micro.to_f64() / 1000000.0}}"
 }
 
 pub fn read(app: App, source: str, args: rexkit.Args, mut cmds: rexkit.Cmds) -> Vec<str> needs { std.sys.Fs } {
@@ -295,7 +295,7 @@ pub fn read(app: App, source: str, args: rexkit.Args, mut cmds: rexkit.Cmds) -> 
         }
         "messages" => {
             if known(app, args.str("session")) is .Some(at) {
-                for line in transcript(read_file(app.sessions[at].path), 100000) {
+                for line in piscan.transcript(piscan.read_file(app.sessions[at].path), 100000) {
                     out.push("{\"id\":\"${out.len()}\"${field("text", line)}}")
                 }
             } else {

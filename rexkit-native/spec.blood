@@ -1,0 +1,141 @@
+/// What an app declares to run as a native Blood UI block inside Rex.
+namespace rexkit_native
+
+/// An argument of an action or read source.
+pub struct Param {
+    pub name: str
+    /// `"string"`, `"integer"` or `"boolean"`.
+    pub kind: str = "string"
+    pub optional: bool = false
+    pub choices: Vec<str> = []
+    pub description: str = ""
+}
+
+/// Something the block can do, also callable as a Rex block method.
+pub struct Action {
+    pub name: str
+    pub title: str
+    pub description: str
+    pub params: Vec<Param> = []
+}
+
+/// Data that the `read` method can return.
+pub struct Source {
+    pub name: str
+    pub description: str
+    pub params: Vec<Param> = []
+}
+
+/// The creator declaration sent to Rex in the welcome line.
+pub struct Creator {
+    /// Block type name, such as `dev.example.notes.pane`.
+    pub name: str
+    pub title: str
+    pub description: str
+    pub flavor: str = "pane"
+    pub flavor_title: str = "Pane"
+    pub flavor_description: str = ""
+    pub actions: Vec<Action> = []
+    pub sources: Vec<Source> = []
+}
+
+/// The arguments of an action or a read.
+pub struct Args {
+    pub json: std.json.Value = std.json.Value.Null
+}
+
+pub fn Args.has(a: Args, name: str) -> bool {
+    a.json.get_view(name) is .Some(_)
+}
+
+pub fn Args.str(a: Args, name: str) -> str {
+    if a.json.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+pub fn Args.int(a: Args, name: str) -> u64 {
+    if a.json.get_view(name) is .Some(x) { x.as_u64() ?? 0u64 } else { 0u64 }
+}
+
+pub fn Args.flag(a: Args, name: str) -> bool {
+    if a.json.get_view(name) is .Some(x) { x.as_bool() ?? false } else { false }
+}
+
+/// What an action asks for besides changing state.
+pub struct Cmds {
+    pub result: str = ""
+    pub error: str = ""
+}
+
+/// Sets the JSON result of an action.
+pub fn Cmds.reply(mut c: Cmds, json: str) {
+    c.result = json.clone()
+}
+
+/// Refuses the action, with the reason.
+pub fn Cmds.fail(mut c: Cmds, message: str) {
+    c.error = message.clone()
+}
+
+/// A string as a JSON literal, quotes included.
+pub fn quote_json(s: str) -> str {
+    std.json.encode(s)
+}
+
+fn kind_valid(kind: str) -> bool {
+    kind == "string" || kind == "integer" || kind == "boolean"
+}
+
+fn choices_valid(choices: Vec<str>, value: str) -> bool {
+    for c in choices {
+        if c == value { return true }
+    }
+    false
+}
+
+/// Why `name` cannot run with these arguments, or `""`.
+pub fn refusal(creator: Creator, name: str, args: Args) -> str {
+    for a in creator.actions {
+        if a.name != name { continue }
+        for p in a.params {
+            if !args.has(p.name) {
+                if !p.optional { return "missing argument: ${p.name}" }
+            } else {
+                if p.choices.len() > 0 && !choices_valid(p.choices, args.str(p.name)) {
+                    return "${p.name} is not one of the allowed values"
+                }
+                if p.kind == "integer" && args.json.get_view(p.name) is .Some(x) && x.as_u64() is .None {
+                    return "${p.name} must be an integer"
+                }
+                if p.kind == "boolean" && args.json.get_view(p.name) is .Some(x) && x.as_bool() is .None {
+                    return "${p.name} must be true or false"
+                }
+            }
+        }
+        return ""
+    }
+    "unknown action: $name"
+}
+
+/// The JSON schema for one declared action's arguments.
+pub fn action_schema(a: Action) -> str {
+    let props = ""
+    let req = ""
+    for p in a.params {
+        if !props.is_empty() { props.push(",") }
+        let ty = if kind_valid(p.kind) { p.kind.clone() } else { "string".clone() }
+        props.push("${quote_json(p.name)}:{\"type\":${quote_json(ty)},\"description\":${quote_json(p.description)}}")
+        if !p.optional {
+            if !req.is_empty() { req.push(",") }
+            req.push(quote_json(p.name))
+        }
+    }
+    let out = "{\"type\":\"object\",\"properties\":{$props}"
+    if !req.is_empty() { out.push(",\"required\":[$req]") }
+    out.push("}")
+    out
+}
+
+/// The schema for a read source's arguments.
+pub fn source_schema(s: Source) -> str {
+    action_schema(Action { name: s.name.clone(), title: s.name.clone(), description: s.description.clone(), params: s.params.clone() })
+}

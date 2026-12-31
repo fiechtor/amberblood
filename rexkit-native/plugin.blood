@@ -1,0 +1,634 @@
+/// The Rex plugin process: JSON lines on the plugin pipes, one Scene per block, kitty frames on
+/// the block's data socket.
+namespace rexkit_native
+
+/// What a block app implements. State is the app's own model; `draw` declares the view and `on`
+/// updates state for view messages. `act`, `read`, `load` and `save` are the block API.
+pub trait NativeApp<Msg> {
+    fn draw(s: Self, mut v: ui.View<Msg>)
+    fn on(mut s: Self, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
+    fn act(mut s: Self, name: str, args: Args, mut cmds: Cmds)
+    fn read(s: Self, source: str, args: Args, mut cmds: Cmds) -> Vec<str>
+    fn load(mut s: Self, saved: str)
+    fn save(s: Self) -> str
+    /// Work the app asks of the library after a message or a method. Return `.None` once handled.
+    fn effect(mut s: Self) -> Effect
+}
+
+/// Work that `on` and `act` cannot do themselves, because they run without permissions.
+pub enum Effect {
+    None
+    Refresh
+    /// Opens a terminal to the right of the block and runs `command` in `cwd`.
+    Open { cwd: str, command: Vec<str> }
+}
+
+/// The `rex` command. A server started by the Rex app has only the system folders on its PATH, so
+/// on macOS the server's own copy is used.
+fn rex_program() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("REXKIT_NATIVE_REX") is .Some(set) { return set.clone() }
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let own = std.path.join(home, "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex")
+    let found = try { let _ = std.sys.Fs.stat(own)?; true } catch { std.sys.IoError { .. } => false }
+    if found { own } else { "rex".clone() }
+}
+
+fn perform<A: NativeApp<Msg>, Msg: std.Clone + std.Storable>(mut b: Block<A, Msg>, reload: (mut A) -> ()) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } {
+    match NativeApp.effect(mut b.state) {
+        .None => {}
+        .Refresh => {
+            reload(mut b.state)
+            b.dirty = true
+        }
+        .Open { cwd, command } => {
+            let program = rex_program()
+            let cmd = std.sys.command(program)
+            cmd.timeout_ns = 10_000_000_000
+            for a in ["split", "-b"] { cmd.args.push(a.clone()) }
+            cmd.args.push(b.id.clone())
+            for a in ["--split", "right", "--focus=false", "--interactive", "--cwd"] { cmd.args.push(a.clone()) }
+            cmd.args.push(cwd.clone())
+            cmd.args.push("--".clone())
+            for a in command { cmd.args.push(a.clone()) }
+            let _ = try {
+                let out = std.sys.Process.run(cmd)?
+                let _ = out
+                true
+            } catch {
+                std.sys.IoError { .. } => { debug_log(b.debug, "could not run rex"); false }
+                std.sys.Nonzero { .. } => { debug_log(b.debug, "rex split failed"); false }
+            }
+        }
+    }
+}
+
+struct Block<A, Msg> {
+    id: str
+    state: A
+    scene: ui.Scene<Msg>
+    size: Size = Size {}
+    vw: f32 = 0.0
+    vh: f32 = 0.0
+    data: Option<i32> = .None
+    stream: u64 = 0u64
+    has_frame: bool = false
+    last_hash: u64 = 0u64
+    last_size: Size = Size {}
+    dirty: bool = false
+    vtp: VtParser = VtParser {}
+    frames: FrameBuffer = FrameBuffer {}
+    debug: bool = false
+}
+
+fn new_block<A, Msg>(move id: str, move state: A, size: Size, debug: bool) -> Block<A, Msg> {
+    let lw = size.logical_w()
+    let lh = size.logical_h()
+    let scene = ui.Scene.open<Msg>(512u64, lw, lh)
+    // Each frame is a still picture, so things must be drawn where they end up, not mid-animation.
+    scene.prefer(.Instant)
+    Block {
+        id: id
+        state: state
+        scene: move scene
+        size: size
+        vw: lw
+        vh: lh
+        debug: debug
+    }
+}
+
+fn find_block<A, Msg>(blocks: Vec<Block<A, Msg>>, id: str) -> Option<u64> {
+    for i in 0..blocks.len() {
+        if blocks[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn put(raw: i32, bytes: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.from_raw(raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    std.os.write_all(fd, bytes)?
+}
+
+fn say(fd: i32, s: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let b = std.bytes.of_str(s)
+    put(fd, b.view_of())?
+}
+
+fn say_quiet(fd: i32, s: str) needs { std.os.Libc } {
+    let b = std.bytes.of_str(s)
+    let _ = put(fd, b.view_of()) catch { _ => () }
+}
+
+fn write_fd_quiet(fd: i32, bytes: [u8]) needs { std.os.Libc } {
+    let _ = put(fd, bytes) catch { _ => () }
+}
+
+fn recv_raw(raw: i32, mut buf: [u8]) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.from_raw(raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    fd.read(mut buf)?
+}
+
+fn close_raw(raw: i32) needs { std.os.Libc } {
+    std.os.close_quiet(std.os.from_raw(raw))
+}
+
+fn debug_log(on: bool, text: str) needs { std.os.Libc } {
+    if !on { return }
+    let _ = std.os.eprint("rexkit-native: $text\n") catch { _ => () }
+}
+
+/// The pixel coordinate from a 1-based SGR mouse report, converted to logical points.
+fn mouse_pt(px: u64, dpr: u64) -> f32 {
+    let zero = if px > 0u64 { px - 1u64 } else { 0u64 }
+    zero.to_f32() / dpr.to_f32()
+}
+
+fn apply_event<A: NativeApp<Msg>, Msg: std.Clone + std.Storable>(mut b: Block<A, Msg>, ev: VtEvent) {
+    let dpr = b.size.dpr()
+    match ev {
+        VtEvent.Move { x, y } => {
+            b.scene.input_with(mut b.state, ui.Input.Move { x: mouse_pt(x, dpr), y: mouse_pt(y, dpr) },
+                { s, mut v => NativeApp.draw(s, mut v) },
+                { mut s, move m, move c => NativeApp.on(mut s, move m, move c) })
+            b.dirty = true
+        }
+        VtEvent.Down { x, y, button } => {
+            if button == 0u8 {
+                b.scene.input_with(mut b.state, ui.Input.Down { x: mouse_pt(x, dpr), y: mouse_pt(y, dpr) },
+                    { s, mut v => NativeApp.draw(s, mut v) },
+                    { mut s, move m, move c => NativeApp.on(mut s, move m, move c) })
+                b.dirty = true
+            }
+        }
+        VtEvent.Up { x, y, button } => {
+            if button == 0u8 {
+                b.scene.input_with(mut b.state, ui.Input.Up { x: mouse_pt(x, dpr), y: mouse_pt(y, dpr) },
+                    { s, mut v => NativeApp.draw(s, mut v) },
+                    { mut s, move m, move c => NativeApp.on(mut s, move m, move c) })
+                b.dirty = true
+            }
+        }
+        VtEvent.Wheel { x, y, up } => {
+            let dy: f32 = if up { -40.0 } else { 40.0 }
+            b.scene.input_with(mut b.state, ui.Input.Wheel { x: mouse_pt(x, dpr), y: mouse_pt(y, dpr), dy: dy, dx: 0.0, precise: true },
+                { s, mut v => NativeApp.draw(s, mut v) },
+                { mut s, move m, move c => NativeApp.on(mut s, move m, move c) })
+            b.dirty = true
+        }
+        VtEvent.Key { key, mods } => {
+            b.scene.input_with(mut b.state, ui.Input.Key { key: key, mods: mods },
+                { s, mut v => NativeApp.draw(s, mut v) },
+                { mut s, move m, move c => NativeApp.on(mut s, move m, move c) })
+            b.dirty = true
+        }
+        VtEvent.Char { ch, mods } => {
+            b.scene.input_with(mut b.state, ui.Input.Key { key: ui.KeyIn.Char { ch: ch }, mods: mods },
+                { s, mut v => NativeApp.draw(s, mut v) },
+                { mut s, move m, move c => NativeApp.on(mut s, move m, move c) })
+            b.dirty = true
+        }
+    }
+}
+
+/// Renders one block at its current pane size and sends the frame when it changed.
+fn render_block<A: NativeApp<Msg>, Msg: std.Clone + std.Storable>(mut b: Block<A, Msg>) needs { ui.WindowHost, std.os.Libc } {
+    b.dirty = false
+    let fd = match b.data { Option.Some { value } => value, Option.None => return }
+    let size = b.size
+    let lw = size.logical_w()
+    let lh = size.logical_h()
+    if lw <= 0.0 || lh <= 0.0 { return }
+    if b.vw != lw || b.vh != lh {
+        b.scene.input_with(mut b.state, ui.Input.Resize { width: lw, height: lh },
+            { s, mut v => NativeApp.draw(s, mut v) },
+            { mut s, move m, move c => NativeApp.on(mut s, move m, move c) })
+        b.vw = lw
+        b.vh = lh
+        b.has_frame = false
+    }
+    let dpr = size.dpr()
+    let sh = ui.Window.open(lw, lh, "rexkit-native", .Dark, .Headless { scale: if dpr == 2u64 { .Retina2x } else { .Scale1x } })
+    defer sh.close()
+    if !sh.is_open() { return }
+    // Every frame goes into a new window, so it must be drawn in full: left alone, an unchanged
+    // Scene skips the draw and the window stays black. This also picks up state that a block method
+    // changed, which the Scene cannot see.
+    b.scene.invalidate()
+    let kind = b.scene.step_host_text_with(b.state, mut sh, sh.host_text(), { s, mut v => NativeApp.draw(s, mut v) })
+    let _ = sh.flush_offscreen(b.scene.slab.v.decl.bytes.view_of(), kind, false)
+    let psize = sh.pixel_size()
+    let pw = psize.w.to_u64()
+    let ph = psize.h.to_u64()
+    if pw == 0u64 || ph == 0u64 { return }
+    let total = pw * ph * 4u64
+    let px: Vec<u8> = Vec.with_capacity(total)
+    let fill = 0u64
+    while fill < total {
+        px.push(0u8)
+        fill += 1u64
+    }
+    let got = sh.read_pixels(mut px[0..total])
+    if got < total { return }
+    let rgb: Vec<u8> = []
+    bgra_to_rgb(px.view_of(), mut rgb)
+    let hash = std.hash.xxh64(rgb.view_of(), 0u64)
+    if b.has_frame && b.last_hash == hash && b.last_size.same(size) {
+        debug_log(b.debug, "frame unchanged ${size.cols}x${size.rows}")
+        return
+    }
+    let out = encode_image(rgb.view_of(), pw, ph, size.cols, size.rows, true)
+    if out.is_empty() { return }
+    write_fd_quiet(fd, std.bytes.of_str(out).view_of())
+    b.has_frame = true
+    b.last_hash = hash
+    b.last_size = size
+    debug_log(b.debug, "frame sent ${pw}x${ph} (${size.cols}x${size.rows} cells, dpr $dpr)")
+}
+
+fn key_from_name(name: str) -> Option<ui.KeyIn> {
+    match name {
+        "enter" | "return" => .Some(ui.KeyIn.Enter)
+        "tab" => .Some(ui.KeyIn.Tab)
+        "escape" | "esc" => .Some(ui.KeyIn.Escape)
+        "backspace" => .Some(ui.KeyIn.Backspace)
+        "space" => .Some(ui.KeyIn.Space)
+        "delete" => .Some(ui.KeyIn.Delete)
+        "insert" => .Some(ui.KeyIn.Insert)
+        "home" => .Some(ui.KeyIn.Home)
+        "end" => .Some(ui.KeyIn.End)
+        "page_up" | "pageup" => .Some(ui.KeyIn.PageUp)
+        "page_down" | "pagedown" => .Some(ui.KeyIn.PageDown)
+        "left" => .Some(ui.KeyIn.Left)
+        "right" => .Some(ui.KeyIn.Right)
+        "up" => .Some(ui.KeyIn.Up)
+        "down" => .Some(ui.KeyIn.Down)
+        _ => .None
+    }
+}
+
+fn parse_id(args: Args) -> u64 {
+    let text = args.str("id")
+    if !text.is_empty() { return parse_uint(text, 0u64) }
+    args.int("id")
+}
+
+fn control_exists<A, Msg>(b: Block<A, Msg>, id: u64) -> bool {
+    if id == 0u64 { return false }
+    for c in controls(b.scene) {
+        if c.id == id { return true }
+    }
+    false
+}
+
+fn read_page(creator: Creator, rows: Vec<str>, source: str, args: Args) -> str {
+    let filter = args.str("filter").lower()
+    let offset = args.int("offset")
+    let limit = args.int("limit")
+    let size = if limit == 0u64 { 50u64 } else if limit > 200u64 { 200u64 } else { limit }
+    let found = 0u64
+    let body = ""
+    for row in rows {
+        if !filter.is_empty() && !row.lower().contains(filter) { continue }
+        if found >= offset && found < offset + size {
+            if !body.is_empty() { body.push(",") }
+            body.push(row)
+        }
+        found += 1u64
+    }
+    let _ = creator
+    let next = if offset + size < found { ",\"next\":${offset + size}" } else { "" }
+    "{\"source\":${quote_json(source)},\"total\":$found,\"offset\":$offset$next,\"rows\":[$body]}"
+}
+
+fn error_result(message: str) -> str {
+    "{\"ok\":false,\"error\":${quote_json(message)}}"
+}
+
+fn validated_result(text: str) -> str {
+    if text.is_empty() { return "{\"ok\":true}" }
+    let parsed = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => {
+        return error_result("app returned invalid JSON")
+    } }
+    parsed.encode()
+}
+
+fn handle_call<A: NativeApp<Msg> + std.Clone + std.Storable, Msg: std.Clone + std.Storable>(
+    creator: Creator,
+    mut b: Block<A, Msg>,
+    method: str,
+    args: Args,
+) -> str needs { ui.WindowHost } {
+    if method == "list_controls" {
+        return controls_json(b.scene)
+    }
+    if method == "activate" || method == "focus" {
+        let id = parse_id(args)
+        if !control_exists(b, id) { return error_result("unknown control id") }
+        let ui_id = ui.Id { bits: id }
+        if method == "activate" {
+            b.scene.input_with(mut b.state, ui.Input.Activate { id: ui_id },
+                { s, mut v => NativeApp.draw(s, mut v) },
+                { mut s, move m, move c => NativeApp.on(mut s, move m, move c) })
+        } else {
+            b.scene.input_with(mut b.state, ui.Input.Focus { id: ui_id },
+                { s, mut v => NativeApp.draw(s, mut v) },
+                { mut s, move m, move c => NativeApp.on(mut s, move m, move c) })
+        }
+        b.dirty = true
+        return "{\"ok\":true,\"id\":\"$id\"}"
+    }
+    if method == "type" {
+        let text = args.str("text")
+        b.scene.input_with(mut b.state, ui.Input.Commit { text: text.clone(), composed: false },
+            { s, mut v => NativeApp.draw(s, mut v) },
+            { mut s, move m, move c => NativeApp.on(mut s, move m, move c) })
+        b.dirty = true
+        return "{\"ok\":true}"
+    }
+    if method == "key" {
+        let name = args.str("key").lower()
+        let mods_text = args.str("mods").lower()
+        let mods = ui.Mods {
+            cmd: mods_text.contains("cmd"),
+            shift: mods_text.contains("shift"),
+            opt: mods_text.contains("opt") || mods_text.contains("alt"),
+            ctrl: mods_text.contains("ctrl"),
+        }
+        let key = if key_from_name(name.clone()) is .Some(k) { k }
+            else if name.len() == 1u64 { ui.KeyIn.Char { ch: name.byte(0u64).to_u32() } }
+            else { return error_result("unknown key: $name") }
+        b.scene.input_with(mut b.state, ui.Input.Key { key: key, mods: mods },
+            { s, mut v => NativeApp.draw(s, mut v) },
+            { mut s, move m, move c => NativeApp.on(mut s, move m, move c) })
+        b.dirty = true
+        return "{\"ok\":true}"
+    }
+    if method == "read" {
+        let source = args.str("source")
+        let creator_ok = false
+        for s in creator.sources {
+            if s.name == source { creator_ok = true }
+        }
+        if !creator_ok { return error_result("unknown source: $source") }
+        let cmds = Cmds {}
+        let rows = NativeApp.read(b.state, source.clone(), args, mut cmds)
+        if !cmds.error.is_empty() { return error_result(cmds.error) }
+        return read_page(creator, rows, source, args)
+    }
+    // App-declared action.
+    let why = refusal(creator, method, args)
+    if !why.is_empty() { return error_result(why) }
+    let cmds = Cmds {}
+    NativeApp.act(mut b.state, method, args, mut cmds)
+    b.dirty = true
+    if !cmds.error.is_empty() { return error_result(cmds.error) }
+    validated_result(cmds.result)
+}
+
+fn find_byte(bytes: [u8], needle: u8) -> u64 {
+    let i = 0u64
+    while i < bytes.len {
+        if bytes[i] == needle { return i }
+        i += 1u64
+    }
+    bytes.len
+}
+
+/// Runs the Rex plugin protocol for one app. Returns the process exit code.
+pub fn serve<A: NativeApp<Msg> + std.Clone + std.Storable, Msg: std.Clone + std.Storable>(
+    creator: Creator,
+    initial: A,
+    // Reads outside data into the state: when a block is created, and on `Effect.Refresh`.
+    reload: (mut A) -> (),
+) -> u8 needs { ui.WindowHost, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.os.Errno } {
+    let env = std.sys.Env.var_non_empty("REX_PLUGIN_PIPES")
+    let pipes = match env { .Some(v) => v, .None => "3,4".clone() }
+    let (rin, rout) = parse_pipes(pipes)
+    let rin_i = rin.to_i32()
+    let rout_i = rout.to_i32()
+    let debug = std.sys.Env.var_non_empty("REXKIT_NATIVE_DEBUG") is .Some(_)
+    let from = std.os.from_raw(rin_i)
+    defer { let _ = std.os.into_raw(move from) }
+    let blocks: Vec<Block<A, Msg>> = []
+    let pending: Vec<u8> = []
+    let endpoint = ""
+    let running = true
+    let buf: [u8; 65536] = [0u8; 65536]
+    let dbuf: [u8; 16384] = [0u8; 16384]
+    while running {
+        let fds = std.os.poll_batch(rin_i, std.os.POLLIN)
+        let count = 1u64
+        let slots: [u64; 16] = [0u64; 16]
+        for bi in 0..blocks.len() {
+            if blocks[bi].data is .Some(d) && count < 16u64 {
+                fds.items[count] = std.os.PollFd { fd: d, events: std.os.POLLIN, revents: 0i16 }
+                slots[count] = bi
+                count += 1u64
+            }
+        }
+        let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(count), -1)?
+        // Data sockets first so input is applied before this turn's render.
+        let slot = 1u64
+        while slot < count {
+            if fds.items[slot].revents != 0i16 {
+                let bi = slots[slot]
+                if bi < blocks.len() {
+                    let fd_opt = blocks[bi].data
+                    if fd_opt is .Some(d) {
+                        if fds.items[slot].fd == d {
+                            let got = recv_raw(d, mut dbuf[0..16384u64]) catch { _ => 0u64 }
+                            if got == 0u64 {
+                                close_raw(d)
+                                blocks[bi].data = .None
+                                blocks[bi].has_frame = false
+                            } else {
+                                blocks[bi].frames.push(dbuf[0..got])
+                                let more = true
+                                while more {
+                                    let frame = blocks[bi].frames.next()
+                                    match frame {
+                                        Option.Some { value } => {
+                                            let (kind, payload) = value
+                                            debug_log(debug, "frame kind $kind len ${payload.len()}")
+                                            if kind == 1u8 {
+                                                let events: Vec<VtEvent> = []
+                                                blocks[bi].vtp.feed(payload.view_of(), mut events)
+                                                blocks[bi].vtp.finish_frame(mut events)
+                                                debug_log(debug, "vt events ${events.len()}")
+                                                for ev in events {
+                                                    apply_event(mut blocks[bi], ev)
+                                                    perform(mut blocks[bi], reload)
+                                                }
+                                            }
+                                        }
+                                        Option.None => {
+                                            more = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            slot += 1u64
+        }
+        // Plugin pipe lines.
+        if fds.items[0].revents != 0i16 {
+            let n = from.read(mut buf[0..65536u64])?
+            if n == 0u64 { break }
+            let k = 0u64
+            while k < n {
+                pending.push(buf[k])
+                k += 1u64
+            }
+            let reading = true
+            while reading {
+                let nl = find_byte(pending.view_of(), 10u8)
+                if nl >= pending.len() { break }
+                let line_bytes: Vec<u8> = Vec.with_capacity(nl)
+                let li = 0u64
+                while li < nl {
+                    line_bytes.push(pending[li])
+                    li += 1u64
+                }
+                let rest: Vec<u8> = Vec.with_capacity(pending.len() - (nl + 1u64))
+                let ri = nl + 1u64
+                while ri < pending.len() {
+                    rest.push(pending[ri])
+                    ri += 1u64
+                }
+                pending = move rest
+                let line = std.text.from_utf8(line_bytes) catch { _ => "" }
+                if line.trim().is_empty() { continue }
+                let parsed = try { std.json.Value.parse(line)? } catch { std.json.Bad { .. } => {
+                    debug_log(debug, "ignored invalid JSON line")
+                    continue
+                } }
+                let typ = jtext(parsed, "type")
+                let mid = jnum(parsed, "id")
+                debug_log(debug, "message $typ id $mid")
+                if typ == "hello" {
+                    endpoint = hello_endpoint(parsed)
+                    say(rout_i, welcome_json(creator.clone()))?
+                } else if typ == "block.create" || typ == "block.restore" {
+                    let bid = jtext(parsed, "block_id")
+                    let state = initial.clone()
+                    reload(mut state)
+                    if typ == "block.restore" {
+                        let dir = jtext(parsed, "dir")
+                        if !dir.is_empty() {
+                            let path = std.path.join(dir, "state")
+                            let saved = try { std.sys.Fs.read_regular_bounded(path, 4_000_000u64)?.to_str()? } catch { _ => "" }
+                            if !saved.is_empty() { NativeApp.load(mut state, saved) }
+                        }
+                    }
+                    let blk = new_block<A, Msg>(bid.clone(), move state, Size {}, debug)
+                    blocks.push(move blk)
+                    say(rout_i, reply_line(mid))?
+                    debug_log(debug, "created block $bid")
+                } else if typ == "block.close" {
+                    let bid = jtext(parsed, "block_id")
+                    if find_block(blocks, bid) is .Some(bi) {
+                        if blocks[bi].data is .Some(d) { close_raw(d) }
+                        try { let _ = blocks.remove(bi)? } catch { std.NotFound { .. } => () }
+                    }
+                    say(rout_i, reply_line(mid))?
+                } else if typ == "ping" {
+                    say(rout_i, reply_line(mid))?
+                } else if typ == "block.snapshot" {
+                    let bid = jtext(parsed, "block_id")
+                    let dir = jtext(parsed, "dir")
+                    if find_block(blocks, bid) is .Some(bi) {
+                        let saved = NativeApp.save(blocks[bi].state)
+                        if !dir.is_empty() {
+                            let path = std.path.join(dir, "state")
+                            let data = std.bytes.of_str(saved)
+                            let _ = std.sys.Fs.write_atomic(path, data.view_of()) catch { _ => () }
+                        }
+                    }
+                    say(rout_i, reply_line(mid))?
+                } else if typ == "block.event" {
+                    let bid = jtext(parsed, "block_id")
+                    let seq = jnum(parsed, "seq")
+                    say(rout_i, ack_line(bid.clone(), seq))?
+                    if find_block(blocks, bid) is .Some(bi) {
+                        if size_changed_for(parsed, bid, blocks[bi].size) is .Some(ns) {
+                            if !blocks[bi].size.same(ns) {
+                                blocks[bi].size = ns
+                                blocks[bi].dirty = true
+                                debug_log(debug, "size_changed ${ns.cols}x${ns.rows} cell ${ns.cw}x${ns.ch}")
+                            }
+                        }
+                    }
+                } else if typ == "block.call" {
+                    let bid = jtext(parsed, "block_id")
+                    let method = jtext(parsed, "method")
+                    let args = Args { json: jvalue(parsed, "args") }
+                    let result = if find_block(blocks, bid) is .Some(bi) {
+                        let r = handle_call(creator.clone(), mut blocks[bi], method.clone(), args)
+                        perform(mut blocks[bi], reload)
+                        if blocks[bi].data is .Some(_) { render_block(mut blocks[bi]) }
+                        r
+                    } else { error_result("unknown block") }
+                    say(rout_i, reply_result_line(mid, result))?
+                } else if typ == "terminal.open" {
+                    let bid = jtext(parsed, "block_id")
+                    if find_block(blocks, bid) is .Some(bi) {
+                        let nested = jvalue(parsed, "size")
+                        let ns = if nested.is_object() { size_update(blocks[bi].size, nested) } else { size_update(blocks[bi].size, parsed) }
+                        blocks[bi].size = ns
+                        blocks[bi].stream = jnum(parsed, "stream_id")
+                        blocks[bi].dirty = true
+                        blocks[bi].has_frame = false
+                        blocks[bi].frames.clear()
+                        blocks[bi].vtp.clear()
+                        let token = jtext(parsed, "token")
+                        let tb = token_bytes(token)
+                        let head: [u8; 17] = [1u8; 17]
+                        for ti in 0..16u64 { head[ti + 1u64] = tb[ti] }
+                        if blocks[bi].data is .Some(old) { close_raw(old) }
+                        blocks[bi].data = .None
+                        if !endpoint.is_empty() {
+                            let raw = try {
+                                let fd = std.os.unix_connect(endpoint)?
+                                std.os.into_raw(move fd)
+                            } catch { _ => -1i32 }
+                            if raw >= 0i32 {
+                                blocks[bi].data = .Some(raw)
+                                write_fd_quiet(raw, head[0..17u64])
+                                say_quiet(raw, "\x1b[?1049h\x1b[?25l\x1b[?1003;1006;1016h\x1b[2J\x1b[H")
+                            }
+                        }
+                        say(rout_i, reply_line(mid))?
+                    } else { say(rout_i, reply_line(mid))? }
+                } else if typ == "terminal.resize" {
+                    let bid = jtext(parsed, "block_id")
+                    if find_block(blocks, bid) is .Some(bi) {
+                        let nested = jvalue(parsed, "size")
+                        let ns = if nested.is_object() { size_update(blocks[bi].size, nested) } else { size_update(blocks[bi].size, parsed) }
+                        if !blocks[bi].size.same(ns) {
+                            blocks[bi].size = ns
+                            blocks[bi].dirty = true
+                        }
+                    }
+                    if mid > 0u64 { say(rout_i, reply_line(mid))? }
+                } else if typ == "shutdown" {
+                    say_quiet(rout_i, "{\"type\":\"bye\",\"reason\":\"shutdown\"}\n")
+                    running = false
+                    break
+                } else if typ == "terminal.close" {
+                    if mid > 0u64 { say(rout_i, reply_line(mid))? }
+                }
+            }
+        }
+        for bi in 0..blocks.len() {
+            if blocks[bi].dirty && blocks[bi].data is .Some(_) {
+                render_block(mut blocks[bi])
+            }
+        }
+    }
+    0u8
+}

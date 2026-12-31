@@ -1,0 +1,110 @@
+namespace rexkit_native
+
+fn frame_bytes(kind: u8, payload: str) -> Vec<u8> {
+    let n = payload.len()
+    let out: Vec<u8> = [kind, ((n >> 24) & 255u64).to_u8(), ((n >> 16) & 255u64).to_u8(), ((n >> 8) & 255u64).to_u8(), (n & 255u64).to_u8()]
+    let b = std.bytes.of_str(payload)
+    out.push_bytes(b.view_of())
+    out
+}
+
+test "framed input is kind, big-endian length, payload, across split reads" {
+    let f = FrameBuffer {}
+    let big_text = ""
+    for _ in 0..300u64 { big_text.push("x") }
+    let all: Vec<u8> = []
+    let big = frame_bytes(4u8, big_text)
+    let key = frame_bytes(1u8, "abc")
+    all.push_bytes(big.view_of())
+    all.push_bytes(key.view_of())
+    // Byte 2..5 of the long frame are 0, 0, 1, 44: the length is 300.
+    assert big[3] == 1u8 && big[4] == 44u8
+    for i in 0..all.len() {
+        f.push(all[i..i + 1u64])
+        if i + 1u64 == big.len() { break }
+        assert f.next() is .None
+    }
+    let .Some((k1, p1)) = f.next() else { assert false; return }
+    assert k1 == 4u8 && p1.len() == 300u64
+    f.push(all[big.len()..all.len()])
+    let .Some((k2, p2)) = f.next() else { assert false; return }
+    assert k2 == 1u8 && p2.len() == 3u64 && p2[0] == 97u8
+    assert f.next() is .None
+    assert f.held() == 0u64
+}
+
+test "an absurd frame length drops the buffer instead of waiting for it" {
+    let f = FrameBuffer {}
+    let junk: Vec<u8> = [1u8, 255u8, 255u8, 255u8, 255u8, 7u8]
+    f.push(junk.view_of())
+    assert f.next() is .None
+    assert f.held() == 0u64
+}
+
+fn vt(bytes: str) -> Vec<VtEvent> {
+    let p = VtParser {}
+    let out: Vec<VtEvent> = []
+    p.feed(std.bytes.of_str(bytes).view_of(), mut out)
+    out
+}
+
+test "SGR mouse reports pixel coordinates for press, release, motion and wheel" {
+    let evs = vt("\x1b[<0;84;328M")
+    assert evs.len() == 1u64
+    assert evs[0] is VtEvent.Down { x: 84u64, y: 328u64, button: 0u8 }
+
+    let up = vt("\x1b[<0;84;328m")
+    assert up[0] is VtEvent.Up { x: 84u64, y: 328u64, button: 0u8 }
+
+    let moved = vt("\x1b[<35;20;56M")
+    assert moved[0] is VtEvent.Move { x: 20u64, y: 56u64 }
+
+    let wheel = vt("\x1b[<65;20;56M")
+    assert wheel[0] is VtEvent.Wheel { x: 20u64, y: 56u64, up: false }
+    let wheel_up = vt("\x1b[<64;20;56M")
+    assert wheel_up[0] is VtEvent.Wheel { x: 20u64, y: 56u64, up: true }
+}
+
+test "keys, control bytes and UTF-8 text are decoded" {
+    let keys = vt("\x1b[A\x1b[B\x1b[C\x1b[D\x1b[H\x1b[F\r\t\x7f")
+    assert keys.len() == 9u64
+    assert keys[0] is VtEvent.Key { key: ui.KeyIn.Up, mods: ui.Mods {} }
+    assert keys[1] is VtEvent.Key { key: ui.KeyIn.Down, mods: ui.Mods {} }
+    assert keys[2] is VtEvent.Key { key: ui.KeyIn.Right, mods: ui.Mods {} }
+    assert keys[3] is VtEvent.Key { key: ui.KeyIn.Left, mods: ui.Mods {} }
+    assert keys[4] is VtEvent.Key { key: ui.KeyIn.Home, mods: ui.Mods {} }
+    assert keys[5] is VtEvent.Key { key: ui.KeyIn.End, mods: ui.Mods {} }
+    assert keys[6] is VtEvent.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} }
+    assert keys[7] is VtEvent.Key { key: ui.KeyIn.Tab, mods: ui.Mods {} }
+    assert keys[8] is VtEvent.Key { key: ui.KeyIn.Backspace, mods: ui.Mods {} }
+
+    let text = vt("hi é")
+    assert text.len() == 4u64
+    assert text[0] is VtEvent.Char { ch: 104u32, mods: ui.Mods {} }
+    assert text[2] is VtEvent.Key { key: ui.KeyIn.Space, mods: ui.Mods {} }
+    assert text[3] is VtEvent.Char { ch: 233u32, mods: ui.Mods {} }
+}
+
+test "escape sequences and kitty replies split across feeds stay intact" {
+    let p = VtParser {}
+    let out: Vec<VtEvent> = []
+    p.feed(std.bytes.of_str("\x1b[<0;1").view_of(), mut out)
+    assert out.len() == 0u64
+    p.feed(std.bytes.of_str("0;20M").view_of(), mut out)
+    assert out.len() == 1u64
+    assert out[0] is VtEvent.Down { x: 10u64, y: 20u64, button: 0u8 }
+
+    let p2 = VtParser {}
+    let out2: Vec<VtEvent> = []
+    p2.feed(std.bytes.of_str("\x1b_Gi=1;OK\x1b\\a").view_of(), mut out2)
+    assert out2.len() == 1u64
+    assert out2[0] is VtEvent.Char { ch: 97u32, mods: ui.Mods {} }
+
+    let p3 = VtParser {}
+    let out3: Vec<VtEvent> = []
+    p3.feed(std.bytes.of_str("\x1b").view_of(), mut out3)
+    assert out3.len() == 0u64
+    p3.finish_frame(mut out3)
+    assert out3.len() == 1u64
+    assert out3[0] is VtEvent.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} }
+}

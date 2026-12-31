@@ -1,0 +1,73 @@
+namespace rexkit_native
+
+test "hello and pipes are parsed by structure, not string positions" {
+    let hello = std.json.Value.parse("{\"type\":\"hello\",\"api_revision\":69,\"data_endpoint\":\"/tmp/endpoint.sock\",\"nested\":{\"data_endpoint\":\"wrong\"}}")?
+    assert jtext(hello, "type") == "hello"
+    assert hello_endpoint(hello) == "/tmp/endpoint.sock"
+    let (a, b) = parse_pipes("17,23")
+    assert a == 17u64 && b == 23u64
+    let (c, d) = parse_pipes("bad")
+    assert c == 3u64 && d == 4u64
+}
+
+test "size_changed is read from the nested block_event payload" {
+    let line = "{\"type\":\"block.event\",\"block_id\":\"block:1\",\"seq\":18,\"event\":{\"type\":\"block_event\",\"payload\":{\"block_id\":\"block:1\",\"creator_name\":\"dev.x\",\"name\":\"size_changed\",\"payload\":{\"columns\":100,\"rows\":30,\"cell_width_px\":16,\"cell_height_px\":32,\"owner\":\"client:9\"}}}}"
+    let v = std.json.Value.parse(line)?
+    let cur = Size {}
+    let got = size_changed_for(v, "block:1", cur)
+    assert got is .Some(_)
+    let .Some(s) = got else { assert false; return }
+    assert s.cols == 100u64 && s.rows == 30u64 && s.cw == 16u64 && s.ch == 32u64
+    assert s.dpr() == 2u64
+    assert s.logical_w() == 800.0 && s.logical_h() == 480.0
+    assert size_changed_for(v, "block:2", cur) is .None
+}
+
+test "size_update accepts both pixel and legacy cell keys and keeps old values" {
+    let v = std.json.Value.parse("{\"columns\":120,\"rows\":28,\"cell_width\":10}")?
+    let s = size_update(Size {}, v)
+    assert s.cols == 120u64 && s.rows == 28u64 && s.cw == 10u64 && s.ch == 16u64
+    let v2 = std.json.Value.parse("{\"columns\":0,\"cell_height_px\":24}")?
+    let s2 = size_update(s, v2)
+    assert s2.cols == 120u64 && s2.ch == 24u64
+}
+
+test "token_bytes decodes the 16-byte stream preamble" {
+    let tb = token_bytes("QNiX6hE9Y5_7I8c1W2ZYow")
+    assert tb[0] == 0x40u8 && tb[1] == 0xd8u8 && tb[15] == 0xa3u8
+}
+
+test "welcome declares built-ins and app actions with argument schemas" {
+    let creator = Creator {
+        name: "dev.t.native"
+        title: "T"
+        description: "d"
+        actions: [Action { name: "add", title: "Add", description: "Adds one", params: [Param { name: "by", kind: "integer", optional: true }] }]
+        sources: [Source { name: "state", description: "State" }]
+    }
+    let text = welcome_json(creator)
+    assert text.contains("\"api_revision\":69")
+    assert text.contains("\"list_controls\"")
+    assert text.contains("\"activate\"")
+    assert text.contains("\"read\"")
+    assert text.contains("\"name\":\"add\"")
+    assert text.contains("\"by\":{\"type\":\"integer\"")
+    assert text.contains("\"ui\":[\"terminal\"]")
+}
+
+test "refusal checks required arguments, choices and kinds" {
+    let creator = Creator {
+        name: "dev.t.native"
+        title: "T"
+        description: "d"
+        actions: [Action { name: "pick", title: "Pick", description: "Pick", params: [
+            Param { name: "color", choices: ["red", "blue"] },
+            Param { name: "count", kind: "integer", optional: true },
+        ] }]
+    }
+    assert refusal(creator, "pick", Args { json: std.json.Value.parse("{}")? }) == "missing argument: color"
+    assert refusal(creator, "pick", Args { json: std.json.Value.parse("{\"color\":\"green\"}")? }) != ""
+    assert refusal(creator, "pick", Args { json: std.json.Value.parse("{\"color\":\"red\",\"count\":\"x\"}")? }) != ""
+    assert refusal(creator, "pick", Args { json: std.json.Value.parse("{\"color\":\"red\",\"count\":2}")? }) == ""
+    assert refusal(creator, "other", Args { json: std.json.Value.parse("{}")? }) == "unknown action: other"
+}

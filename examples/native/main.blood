@@ -1,0 +1,129 @@
+/// A small native Blood UI block: it declares only its state, view, messages and actions; the
+/// `rexkit_native` library holds the Rex plugin protocol and the kitty frame renderer.
+namespace native
+
+enum Msg {
+    Add
+    Reset
+    Flip
+    Pick(u64)
+    SetName(str)
+}
+
+struct St {
+    n: u64 = 0u64
+    flip: bool = false
+    name: str = ""
+    picked: u64 = 999u64
+}
+
+fn draw(s: St, mut v: ui.View<Msg>) {
+    let wide = v.vp().w > 360.0
+    let root = v.style(ui.Style { pad: ui.Insets.all(12.0) })
+    v.col("root", ui.Box { gap: 8.0, style: root }) { mut v =>
+        v.label(if wide { "Native Blood UI in Rex" } else { "Native UI" })
+        v.label(if s.n == 0u64 { "not clicked" } else if s.n == 1u64 { "clicked once" } else { "clicked ${s.n} times" })
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("add", "Add one", Msg.Add)
+            if s.n > 0u64 { v.button("reset", "Reset", Msg.Reset) }
+        }
+        ui.kit.switch(mut v, "sw", "A native switch", s.flip, Msg.Flip, .Dark)
+        v.field("name", "Name", s.name, ui.FieldSpec {}) { move text => Msg.SetName(move text) }
+        v.label(if s.name.is_empty() { "field is empty" } else { "hello, ${s.name}" })
+        v.scroll("list", ui.Box { h: .Fixed { pt: 120.0 }, gap: 4.0 }) { mut v =>
+            for i in 0..12u64 {
+                v.row_ix(i, ui.Box { gap: 4.0 }) { mut v =>
+                    v.button("pick", "Row ${i}", Msg.Pick(i))
+                }
+            }
+        }
+        v.label(if s.picked == 999u64 { "no row picked" } else { "picked row ${s.picked}" })
+    }
+}
+
+fn flag(v: bool) -> str { if v { "true" } else { "false" } }
+
+impl rexkit_native.NativeApp<Msg> for St {
+    fn draw(s: St, mut v: ui.View<Msg>) {
+        draw(s, mut v)
+    }
+
+    fn on(mut s: St, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+        match msg {
+            Msg.Add => s.n += 1u64
+            Msg.Reset => { s.n = 0u64; s.picked = 999u64 }
+            Msg.Flip => s.flip = !s.flip
+            Msg.Pick(i) => s.picked = i
+            Msg.SetName(text) => s.name = text.clone()
+        }
+        move cmds
+    }
+
+    fn act(mut s: St, name: str, args: rexkit_native.Args, mut cmds: rexkit_native.Cmds) {
+        if name == "add" {
+            s.n += if args.has("by") { args.int("by") } else { 1u64 }
+        } else if name == "zero" {
+            s.n = 0u64
+            s.picked = 999u64
+        } else if name == "flip" {
+            s.flip = !s.flip
+        } else if name == "set_name" {
+            s.name = args.str("name")
+        } else if name == "pick" {
+            s.picked = args.int("row")
+        }
+        cmds.reply("{\"n\":${s.n},\"flip\":${flag(s.flip)},\"name\":${rexkit_native.quote_json(s.name)},\"picked\":${s.picked}}")
+    }
+
+    fn read(s: St, source: str, args: rexkit_native.Args, mut cmds: rexkit_native.Cmds) -> Vec<str> {
+        let _ = args
+        if source == "state" {
+            return ["{\"id\":\"state\",\"n\":${s.n},\"flip\":${flag(s.flip)},\"name\":${rexkit_native.quote_json(s.name)},\"picked\":${s.picked}}"]
+        }
+        cmds.fail("unknown source: $source")
+        []
+    }
+
+    fn load(mut s: St, saved: str) {
+        let v = std.json.Value.parse(saved) catch { _ => return }
+        if !v.is_object() { return }
+        s.n = rexkit_native.jnum(v, "n")
+        s.flip = rexkit_native.jbool(v, "flip")
+        s.name = rexkit_native.jtext(v, "name")
+        s.picked = rexkit_native.jnum(v, "picked")
+    }
+
+    fn effect(mut s: St) -> rexkit_native.Effect { .None }
+
+    fn save(s: St) -> str {
+        "{\"n\":${s.n},\"flip\":${flag(s.flip)},\"name\":${rexkit_native.quote_json(s.name)},\"picked\":${s.picked}}"
+    }
+}
+
+fn creator() -> rexkit_native.Creator {
+    rexkit_native.Creator {
+        name: "dev.rexkit.native"
+        title: "Native Blood UI"
+        description: "A native Blood UI drawn inside a Rex block"
+        flavor: "pane"
+        flavor_title: "Native UI"
+        flavor_description: "Native Blood widgets rendered headlessly and sent as a kitty image"
+        actions: [
+            rexkit_native.Action { name: "add", title: "Add one", description: "Adds 1, or the argument by.", params: [rexkit_native.Param { name: "by", kind: "integer", optional: true, description: "How many to add." }] }
+            rexkit_native.Action { name: "zero", title: "Reset", description: "Sets the count back to zero." }
+            rexkit_native.Action { name: "flip", title: "Flip switch", description: "Toggles the switch." }
+            rexkit_native.Action { name: "set_name", title: "Set name", description: "Sets the name shown by the text field.", params: [rexkit_native.Param { name: "name", description: "The new name." }] }
+            rexkit_native.Action { name: "pick", title: "Pick row", description: "Selects a row by number.", params: [rexkit_native.Param { name: "row", kind: "integer", description: "The row index." }] }
+        ]
+        sources: [
+            rexkit_native.Source { name: "state", description: "The counter, switch, name and picked row" }
+        ]
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    provide { ui.WindowHost, std.os.Libc } {
+        let code = try { rexkit_native.serve<St, Msg>(creator(), St {}, { mut s => let _ = s.n })? } catch { std.os.Errno { .. } => 0u8 }
+        code
+    }
+}

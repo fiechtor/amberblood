@@ -1,0 +1,5 @@
+// Reads pi's session files. Used by the pi sessions block and by the dashboard.
+Package {
+    name: "piscan"
+    version: "0.1.0"
+}

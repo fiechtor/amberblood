@@ -1,5 +1,5 @@
 // The library, and the examples that depend on it.
 Workspace {
-    members: ["rexkit", "examples/counter", "examples/bloodpool", "examples/pi-sessions"]
+    members: ["rexkit", "rexkit-native", "examples/counter", "examples/bloodpool", "examples/pi-sessions", "examples/pi-scan", "examples/native", "examples/poraui"]
     toolchain: "0.0.28"
 }
